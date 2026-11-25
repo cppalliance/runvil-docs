@@ -673,6 +673,7 @@ Nesting:
 Size:
 
 - `messages[{index}] holds {values} values as JSON; the limit is {limit} values` comes from a record whose JSON form holds more values than one conversion to data may hold, where `{values}` is that form's count and `{limit}` is one eighth of the VM's memory limit in bytes, 8,388,608 at the default of 64 MiB (see [Tables that become data](05-lua-environment.md#tables-that-become-data)). Each string, number, boolean, null, array, and object is one value, the record's own object and its `role` included. A builder converts each field by itself, so each field can be within the limit and the record past it. A record you read back from the list is data of that same size, so this rule keeps every record you add one that `append` takes again. A record that `models.loop` adds does not pass this check.
+- `messages[{index}] holds {bytes} bytes of text as JSON; the limit is {limit} bytes` comes from a record whose JSON form holds more bytes of text than one conversion to data may hold, where `{bytes}` is that form's count and `{limit}` is the VM's memory limit in bytes, 67,108,864 at the default of 64 MiB. The text is the bytes of every string and of every object key, the record's own keys included. A builder converts each field by itself here too, so `messages:assistant` can take a content and tool arguments that are each within the limit and refuse the record that holds both. A record that `models.loop` adds does not pass this check either.
 
 System placement:
 
@@ -1373,8 +1374,9 @@ A call that breaks these rules is refused with a `lua`-kind error value raised a
 
 1. The first argument is read first. A model handle there is the `model` argument, and any other value is in the compactor position.
 2. The argument count: at most one argument may follow the optional model handle.
-3. The compactor's type.
+3. The compactor's type, and with no compactor the read of `compactors.fail`.
 4. Whether a loop or a compactor is already running in the section entry.
+5. The read of `sys.taskid`.
 
 So `models.loop(1, 5)` reports the count error, and `models.loop(1)` reports the compactor error, even when another loop is running.
 
@@ -1393,6 +1395,14 @@ compactor must be a function, got integer
 ````
 
 The message names an integer `integer` and every other value by Lua's `type()` name. A float reads `number`, a string reads `string`, and a table reads `table`. Any userdata reads `userdata`, including `messages` itself, a record view, and `json.null`, the JSON null that a tool result holds. A model handle reads `userdata` only in the compactor position after a leading handle, as in `models.loop(other, another_handle)`, because a handle in the first position is the `model` argument and never reaches the compactor check.
+
+With no compactor, `models.loop` reads `compactors.fail`, and every call reads `sys.taskid` to learn whether it runs in a task. A read of either that would look into a [weak table](05-lua-environment.md#weak-tables) raises an error that names the read and the table, before any request is sent:
+
+````text
+models.loop reads compactors.fail, and compactors must not be a table whose __index leads to a weak table, one whose metatable sets __mode: the entries the collector leaves in it are not the same in two runs
+````
+
+The Engine's own `compactors` holds `fail`, and its own `sys` holds `taskid`, so only a prompt that took `fail` out of `compactors`, or put a table of its own in the `sys` global, and then put a weak table behind an `__index`, meets this error. A `compactors` or a `sys` that is itself a weak table raises it with the words of a weak table after `must not be`.
 
 A loop runs to its end before another can start in the same section. A loop started while a loop or a compactor runs there raises this, whether it starts in an adhoc tool's handler (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)), in a compactor the loop called for an overflow, or in a compactor `models.compact` runs:
 
@@ -2418,7 +2428,7 @@ replaced: precheck
 
 Code that calls `compactors.fail` by name, such as the fallback in the summarizing compactor above, calls the replacement too, so a replacement must not call a compactor that calls `compactors.fail` back.
 
-The default is never checked up front. Whatever `compactors.fail` holds is read when each loop call begins and called only when a round overflows, so when it holds a value that is not a function, `models.loop()` still runs ordinary rounds normally and fails only when a round overflows. At that point the call raises Lua's own call error as a plain string, not an error value with a `kind`, such as this one for a number:
+The type of the default is never checked up front. Whatever `compactors.fail` holds is read when each loop call begins and called only when a round overflows, so when it holds a value that is not a function, `models.loop()` still runs ordinary rounds normally and fails only when a round overflows. At that point the call raises Lua's own call error as a plain string, not an error value with a `kind`, such as this one for a number:
 
 ````text
 attempt to call a number value

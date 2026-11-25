@@ -1346,7 +1346,7 @@ Writes the called chain makes to its copy of `var` stay in the chain and are dis
 
 Because a called chain's `var` writes end with the chain, pass results back as the chain's return value, which `call` hands to the caller, as `local r = call('../Sub')` gets `sub saw caller` from the `return` in `Sub`.
 
-The snapshot needs the `var` global itself to stay in place. After you reassign the `var` global, as in `var = 5`, the next `call` or `tasks.fanout` fails at the call when it takes its copy of `var`, with an [error value](05-lua-environment.md#error-values) of kind `lua` whose message holds this refusal after the file and line of the call:
+The snapshot needs the `var` global itself to stay in place. A table put in its place is a reassignment too, whatever an `__eq` metamethod of that table returns. After you reassign the `var` global, as in `var = 5`, the next `call` or `tasks.fanout` fails at the call when it takes its copy of `var`, with an [error value](05-lua-environment.md#error-values) of kind `lua` whose message holds this refusal after the file and line of the call:
 
 ````text
 the `var` global was reassigned; write `var.<field>` instead
