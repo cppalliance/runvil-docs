@@ -1402,7 +1402,7 @@ With no compactor, `models.loop` reads `compactors.fail`, and every call reads `
 models.loop reads compactors.fail, and compactors must not be a table whose __index leads to a weak table, one whose metatable sets __mode: the entries the collector leaves in it are not the same in two runs
 ````
 
-The Engine's own `compactors` holds `fail`, and its own `sys` holds `taskid`, so only a prompt that took `fail` out of `compactors`, or put a table of its own in the `sys` global, and then put a weak table behind an `__index`, meets this error. A `compactors` or a `sys` that is itself a weak table raises it with the words of a weak table after `must not be`.
+The Engine's own `compactors` holds `fail`, and its own `sys` holds `taskid`, so only a prompt that took `fail` out of `compactors`, or put a table of its own in the `sys` global, and then put a table with weak values behind an `__index`, meets this error. A `compactors` or a `sys` that is itself a weak table raises it with the words of a weak table after `must not be`.
 
 A loop runs to its end before another can start in the same section. A loop started while a loop or a compactor runs there raises this, whether it starts in an adhoc tool's handler (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)), in a compactor the loop called for an overflow, or in a compactor `models.compact` runs:
 
