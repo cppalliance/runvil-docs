@@ -1929,6 +1929,8 @@ Inside a library, the `_G` table still holds the running section's own functions
 
 The chain a library's `call` starts, and the tasks its `tasks.spawn` and `tasks.fanout` start, still belong to the section that is running, as [Effects a library makes belong to the caller](#effects-a-library-makes-belong-to-the-caller) describes. Only the place a path starts from is the library's.
 
+A library's `tasks` is a copy that the Engine makes of the fields of the `tasks` table when the library first loads. A block that made that table weak, as `setmetatable(tasks, { __mode = 'v' })` does, makes the load fail with `require gives a library a copy of the tasks table, which must not be a weak table, one whose metatable sets __mode: the entries the collector leaves in it are not the same in two runs`, since the collector would decide which functions the library gets (see [Weak tables](05-lua-environment.md#weak-tables)).
+
 ### Prose inside a library
 
 A library section can hold prose alongside its Lua blocks. To share a piece of prose between sections, write a library section with a prose block and a Lua block that does `return prose`, then call `require` to get the rendered text:
