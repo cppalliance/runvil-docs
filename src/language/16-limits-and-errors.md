@@ -1502,7 +1502,7 @@ Left uncaught, the canceled error from a stop ends the run with code `canceled`,
 
 ### The cancel check inside Lua
 
-Running Lua checks the run's cancel flag every 10,000 instructions, a fixed interval, in each section VM's main code and in every block coroutine, so the check reaches every block of every section. The Engine also checks the flag between steps. A cancel takes effect at the next instruction check inside a running block, not only between blocks.
+Running Lua checks the run's cancel flag every 10,000 instructions, a fixed interval, in each section VM's main code and in every block coroutine, so the check reaches every block of every section. The Engine also checks the flag between steps. An Engine function that reads many of your tables in one call, such as `json.encode`, `tools.offer`, or `pairs`, checks the flag at each table that has a metatable, because the instruction check runs between two Lua instructions and such a call is one instruction. `tostring`, `string.format`, `table.concat`, and `table.sort` are Lua code of the Engine's, where the instruction check runs, so they make no check of their own. A cancel takes effect at the next instruction check inside a running block, not only between blocks.
 
 Cancellation reaches every block in a run, not only the first, because every block coroutine gets the same cancellation hook. Even pure Lua computation that stays inside Lua is aborted and never returns, such as this block after a cancel:
 
