@@ -1058,7 +1058,7 @@ A failing `models.get` call caught by `pcall` or `xpcall` yields an error value 
 
 ### `models.get` errors and check order
 
-A name outside the five roles fails `models.get` with an error value of kind `lua` whose message holds the rejection `models.get label "{label}" is not a model role: expected default, strong, small, fast or creative`, where `{label}` is the name passed. The rejection reads the same wherever the call runs: on the main walk, inside a fanout arm, or in a run with no model. A role the Host gave no model fails with `the caller supplied no model for the {role} role`.
+A name outside the five roles fails `models.get` with an error value of kind `lua` whose message holds the rejection `models.get label "{label}" is not a model role: expected default, strong, small, fast or creative`, where `{label}` is the name passed. A name whose bytes are not valid UTF-8 fails with the rejection `models.get label must be a valid UTF-8 string`. The rejection reads the same wherever the call runs: on the main walk, inside a fanout arm, or in a run with no model. A role the Host gave no model fails with `the caller supplied no model for the {role} role`.
 
 The two functions check a name in the same order:
 
