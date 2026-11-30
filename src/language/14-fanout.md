@@ -1718,7 +1718,7 @@ Every broken collection rule raises an error value of kind `lua` whose `message`
 | Every member is data | `tasks.fanout('Worker', {'a', function() end})` | `fanout collection member at index 2 is a function; members must be data` |
 | Every key is a string, number, or boolean | `tasks.fanout('Worker', t)` after `t[{}] = 'x'` | `fanout collection key must be a string, number, or boolean, got table` |
 | Every number key is finite | `tasks.fanout('Worker', {[1/0] = 'x'})` | `fanout collection key is not a finite number` |
-| Every string key is valid UTF-8 | `tasks.fanout('Worker', {['\255'] = 'x'})` | the Lua runtime's own string conversion message |
+| Every string key is valid UTF-8 | `tasks.fanout('Worker', {['\255'] = 'x'})` | `fanout collection key must be a valid UTF-8 string` |
 | The collection has at least one member | `tasks.fanout('Worker', {})` | `tasks.fanout over an empty collection: no work is likely a bug` |
 | Nested values can be represented as JSON | `tasks.fanout('Worker', {{ f = function() end }})` | `item must be a JSON-representable value: {error}` |
 
@@ -1726,7 +1726,7 @@ The collection argument to `tasks.fanout` must be a Lua table, and any other val
 
 Members must be data, so a member that is a function, userdata, or thread raises `fanout collection member at index {index} is a {type}; members must be data`. For a list member, `{index}` is its position, as in the table above. For a keyed member, `{index}` is the key as plain text: a string key's own text, `true` or `false`, an integer's decimal digits, or a float in its usual form such as `2.5`. So a function stored under the key `cb`, as in `{cb = function() end}`, raises `fanout collection member at index cb is a function; members must be data`. A `json.null` member passes this check, so `tasks.fanout('Worker', { json.null })` runs one arm, and in that arm `item == json.null` is true and `item == nil` is false.
 
-Every collection key must be a string, number, or boolean, and a key of any other type raises `fanout collection key must be a string, number, or boolean, got {type_name}`, naming the key's Lua type. Every number key must be finite, since a number has a place in the key order only when it is finite. Every string key must be valid UTF-8, and a key whose bytes are not valid UTF-8 raises a `lua` error that has the Lua runtime's own string conversion message, with no fanout-specific wording.
+Every collection key must be a string, number, or boolean, and a key of any other type raises `fanout collection key must be a string, number, or boolean, got {type_name}`, naming the key's Lua type. Every number key must be finite, since a number has a place in the key order only when it is finite. Every string key must be valid UTF-8, and a key whose bytes are not valid UTF-8 raises `fanout collection key must be a valid UTF-8 string`.
 
 The call-time member check looks only at each member's own type and not inside it. A table member that holds a function, such as `{ f = function() end }`, passes the call-time check but fails when `tasks.fanout` spawns its arm, with `item must be a JSON-representable value: {error}`. The call then cancels the arms it already spawned and raises that `lua` error. Because the arm's spawn refuses it rather than the call-time check, its message points at the `tasks.fanout` line, as `{file}:{line}: item must be a JSON-representable value: {error}. The Lua code failed at runtime. Fix the code at this location.`
 

@@ -554,7 +554,7 @@ raises:
 Tool objects are frozen: cannot assign field "description"
 ````
 
-The general form is `Tool objects are frozen: cannot assign field "{key}"`.
+The general form is `Tool objects are frozen: cannot assign field "{key}"`. `{key}` is a string key or the text of a number key, with `\"`, `\\`, and escapes such as `\n` and `\u{7f}` for the characters that need them. A string key whose bytes are not valid UTF-8 shows U+FFFD in place of those bytes, and at most its first 64 bytes and its length when it is longer. A key that is neither a string nor a number shows the name of its type without the quotes, so `[true]` gives `cannot assign field boolean`. Pack objects name the field in the same way.
 
 Errors from `tools.get`, `tools.offer`, `tools.offer_dynamic`, `tools.adhoc`, `tools.packs.get`, and Tool object assignment are Lua errors that `pcall` catches with `ok == false` (see [Raising and catching errors](05-lua-environment.md#raising-and-catching-errors)), and `tostring(err)` renders the message. That includes the refusal of an offer made after the section entry's first loop round froze its tool list (see [When an offer takes effect](#when-an-offer-takes-effect)). After `local ok, err = pcall(tools.get, 42)`, `ok` is `false` and `tostring(err)` contains `tools.get takes a tool id, got integer`.
 
