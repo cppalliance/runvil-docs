@@ -131,10 +131,10 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `models.use` | function | Takes a role name or a model handle as the chain's current model until the next `models.use`, and returns a handle for it | [Selecting a role with `models.use`](10-models.md#selecting-a-role-with-modelsuse) |
 | `models.use (max_tokens)` | option | Response token limit, a whole number from 1 to 4294967295 | [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse) |
 | `models.use (temperature)` | option | Sampling temperature, a finite number from 0.0 to 2.0 | [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse) |
-| `next` | function | Steps through keys in the same fixed order as `pairs`; refuses the same tables | [Deterministic table iteration](05-lua-environment.md#deterministic-table-iteration) |
+| `next` | function | Steps through keys in the same fixed order as `pairs`; refuses a table with a key of another type and a weak table, also one with a `__pairs` | [Deterministic table iteration](05-lua-environment.md#deterministic-table-iteration) |
 | `os` | not loaded | Never loaded; no `os.time`, `os.clock`, `os.getenv`, or `os.execute` | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `package` | not loaded | Never loaded; no `package.path`, `package.loaded`, or search paths | [The sandbox](05-lua-environment.md#the-sandbox) |
-| `pairs` | function | Visits boolean, number, and string keys in a fixed sorted order on every run; refuses a table with a key of another type and a weak table | [Deterministic table iteration](05-lua-environment.md#deterministic-table-iteration) |
+| `pairs` | function | Visits boolean, number, and string keys in a fixed sorted order on every run; refuses a table with a key of another type and a weak table, unless a `__pairs` takes over | [Deterministic table iteration](05-lua-environment.md#deterministic-table-iteration) |
 | `pairs(messages)` | method | Visits each record in order with its 1-based position | [Reading records](11-conversations.md#reading-records) |
 | `pcall` | function | Catches errors, suspending calls included; Engine failures arrive as error values | [Raising and catching errors](05-lua-environment.md#raising-and-catching-errors) |
 | `pack.name` | field | The Pack's Pack id as a string | [Tool objects, Pack objects, and `tools.packs`](12-tools.md#tool-objects-pack-objects-and-toolspacks) |
@@ -232,7 +232,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `tools.stats.packs` | field | Read-only call counts keyed by Pack id; `GetDynamicTools` calls and discovery refusals count under `dynamic` | [Counting calls with `tools.stats`](12-tools.md#counting-calls-with-toolsstats) |
 | `tools.stats.tools` | field | Read-only call counts keyed by catalog or adhoc tool id | [Counting calls with `tools.stats`](12-tools.md#counting-calls-with-toolsstats) |
 | `tools.stats.total` | field | Every tool call the section entry has made, counted at dispatch | [Counting calls with `tools.stats`](12-tools.md#counting-calls-with-toolsstats) |
-| `tostring` | function | Turns a value such as a number into text; a table, a function, or a userdata becomes its name alone, without a memory address | [Turning values into text](05-lua-environment.md#turning-values-into-text) |
+| `tostring` | function | Turns a value such as a number into text; a table, a function, or a userdata becomes what its `__tostring` returns, or else its name alone, without a memory address | [Turning values into text](05-lua-environment.md#turning-values-into-text) |
 | `type` | function | Returns a value's Lua type name, such as `'table'` | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `untrusted` | function | Wraps a string in the run's untrusted envelope and returns it | [Handing store text to a model with `untrusted`](09-the-store.md#handing-store-text-to-a-model-with-untrusted) |
 | `utf8` | global | Standard `utf8` library, as in Lua 5.5 | [The sandbox](05-lua-environment.md#the-sandbox) |
