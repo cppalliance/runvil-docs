@@ -1,6 +1,6 @@
 # Conversations
 
-A conversation is the section entry's `messages` list, which you run with `models.loop`, which keeps running model rounds, each one a request to a model and its reply, and dispatching any tool calls the model makes until it can return a reply. This chapter shows you how to fill the list, what each record in it holds, and how to read records back, so you can send a model instructions, earlier messages, and tool results together instead of a single piece of prose. It then follows the loop round by round, covers every error it raises, and shows how a compactor rewrites the list when it outgrows the model's context window.
+A conversation is the section entry's `messages` list, which you run with `models.loop`, which keeps running model rounds, each one a request to a model and its reply, and dispatching any tool calls the model makes until it can return a reply. This chapter shows you how to fill the list, what each record in it holds, and how to read records back, so you can send a model instructions, earlier messages, and tool results together instead of a single piece of prose. It then follows the loop round by round, covers every error it raises, and shows how the Engine compacts the list when it outgrows the model's context window.
 
 ## Starting a conversation
 
@@ -65,23 +65,23 @@ return var.first .. '|' .. #messages .. '|' .. type(messages)
 1|0|userdata
 ````
 
-`First` leaves one record in its list, and `Second` starts with an empty one. History clears with the section by design, so a conversation that must reach a later section travels as data, such as text kept in `var` (see [Keeping state in `var`](05-lua-environment.md#keeping-state-in-var)). To start over inside the same section, call `models.compact(compactors.clear, reason)` (see [`compactors.clear`](#compactorsclear)). The list is a userdata value, so `type(messages)` reports `'userdata'` rather than `'table'`.
+`First` leaves one record in its list, and `Second` starts with an empty one. History clears with the section by design, so a conversation that must reach a later section travels as data, such as text kept in `var` (see [Keeping state in `var`](05-lua-environment.md#keeping-state-in-var)). To start over inside the same section, call `messages:clear()` (see [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear)). The list is a userdata value, so `type(messages)` reports `'userdata'` rather than `'table'`.
 
 `messages` keeps its identity for the section entry's whole life, compactions included, so a value read from it earlier, such as `local same = messages`, is still the same list later. The list's only fields are its methods and its records, so a key such as `new` reads `nil`, like any other key that is neither a method name nor a record position.
 
 The list is a value the Engine owns, not a plain Lua table, and its methods are the only way to change it. Assigning to the global itself, as in `messages = {}`, raises this error and leaves the global holding the same list:
 
 ````text
-messages is the section's conversation and cannot be reassigned; add records with append(record), or rewrite history with models.compact(compactor, reason)
+messages is the section's conversation and cannot be reassigned; add records with append(record), or rewrite history with replace, prune, or clear
 ````
 
 Assigning into the list, whether at a record position or under a new name, raises this error, and the records stay as they were:
 
 ````text
-messages cannot be assigned to by index; add records with append(record), or rewrite history with models.compact(compactor, reason)
+messages cannot be assigned to by index; add records with append(record), or rewrite history with replace, prune, or clear
 ````
 
-[Building a message list](#building-a-message-list) covers `append`, and [Editing a list with `replace`](#editing-a-list-with-replace) covers how a compaction rewrites history.
+[Building a message list](#building-a-message-list) covers `append`, and [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear) covers how to rewrite history.
 
 Assigning the list to another variable, or passing it along, shares the one list rather than copying it. Put this block in the `Second` section of `fresh-lists` in place of its block:
 
@@ -102,7 +102,7 @@ The list and its records work inside [the sandbox](05-lua-environment.md#the-san
 
 ### Running the list with `models.loop`
 
-`models.loop(compactor?)` is a plain function that runs the section entry's `messages` list on the chain's current model and takes one optional argument, a compactor. `models.loop()` leaves the argument out, which selects the default compactor, `compactors.fail`. [Choosing a compactor for a call](#choosing-a-compactor-for-a-call) covers the argument, and [Compactors and context exhaustion](#compactors-and-context-exhaustion) explains what a compactor does. A second form, `models.loop(model, compactor?)`, runs the same list on a model handle's model, as [Running on a model handle](#running-on-a-model-handle) shows.
+`models.loop()` is a plain function that runs the section entry's `messages` list on the chain's current model, and `models.loop(model)` runs the same list on a model handle's model, as [Running on a model handle](#running-on-a-model-handle) shows. When a round overflows the model's context window, the Engine compacts `messages` automatically and retries the round, as [Compaction and context exhaustion](#compaction-and-context-exhaustion) explains.
 
 `models.loop()` returns `nil`. What it produces is the records it appends to `messages`. This version of the `Chat` block in `first-chat` checks both:
 
@@ -150,7 +150,7 @@ When the model asks for tools, one `models.loop` call runs a whole multi-round c
 
 When `models.loop` returns, the terminal record is the last record in the list, after tool rounds as well. `messages[#messages].role` is `'assistant'`, and you read the final answer with `messages[#messages].content`, which after a tool round and a text reply of `final answer` returns `final answer`.
 
-A loop runs to its end before another can start in the same section. A second `models.loop` called while one runs, such as from an adhoc tool's handler, raises an error instead, as [Argument errors](#argument-errors) shows, and so does a loop started inside a compactor. A loop called after an earlier loop returned or raised runs normally.
+A loop runs to its end before another can start in the same section. A second `models.loop` called while one runs, such as from an adhoc tool's handler, raises an error instead, as [Argument errors](#argument-errors) shows. A loop called after an earlier loop returned or raised runs normally.
 
 ### Common conversation shapes
 
@@ -222,7 +222,7 @@ When the model answers `first reply` and then `second reply`, the run result is:
 4|first reply|second reply
 ````
 
-Each request includes every record the earlier loops left in the list, so the second request's messages are `first question`, `first reply`, and `second question`, and the two loops leave 4 records. Wrapping a call in `pcall` runs the loop normally and still appends the reply, so the chat can guard each call against errors. The chat prompt built into Workshop has this shape: inside `while true do`, it calls `messages:user(tasks.receive())`, which waits for the operator's next message (see [Asking the operator](05-lua-environment.md#asking-the-operator)), and then `pcall(function() return models.loop(compact) end)`, where `compact` is a compactor that summarizes older turns when a turn overflows the model's context window (see [Writing your own compactor](#writing-your-own-compactor)). A failed loop ends only that turn, and a failed compaction (see [When a compaction fails](#when-a-compaction-fails)) also leaves `messages` as it was before the compaction, except that a message the loop appended after the compaction stays when a second overflow restores the list. A stop raises `canceled` inside the `pcall`, which ends only that turn too, and a message the operator sends meanwhile stays queued for the next `tasks.receive()`.
+Each request includes every record the earlier loops left in the list, so the second request's messages are `first question`, `first reply`, and `second question`, and the two loops leave 4 records. Wrapping a call in `pcall` runs the loop normally and still appends the reply, so the chat can guard each call against errors. The chat prompt built into Workshop has this shape: inside `while true do`, it calls `messages:user(tasks.receive())`, which waits for the operator's next message (see [Asking the operator](05-lua-environment.md#asking-the-operator)), and then `pcall(models.loop)`, which summarizes older turns automatically when a turn overflows the model's context window (see [Compaction and context exhaustion](#compaction-and-context-exhaustion)). A failed loop ends only that turn, and a failed compaction also leaves `messages` as it was before the compaction, except that a message the loop appended after the compaction stays when a second overflow restores the list. A stop raises `canceled` inside the `pcall`, which ends only that turn too, and a message the operator sends meanwhile stays queued for the next `tasks.receive()`.
 
 ## Message records
 
@@ -393,7 +393,7 @@ form|true|nil
 
 `meta` is any JSON-representable value, a table, string, number, or boolean, of at most 8192 bytes as compact JSON. Each builder takes it as its last argument, and a record table passed to `append` sets it as a field (see [The builder methods](#the-builder-methods)). `json.null` counts as leaving the metadata out, so the third record reads `meta` as `nil`, the same as a record that never set it, and so do the records the loop adds.
 
-`meta` is set only when a record is added or replaced, and a view of a record is read-only (see [What a record view allows](#what-a-record-view-allows)), so you change a record's metadata by replacing the record inside a compactor (see [Editing a list with `replace`](#editing-a-list-with-replace)). Your Lua reads it as `record.meta`, and a tool that receives a record, such as a view passed in a tool call's arguments, receives its JSON form with `meta` in it.
+`meta` is set only when a record is added or replaced, and a view of a record is read-only (see [What a record view allows](#what-a-record-view-allows)), so you change a record's metadata by replacing the record with `messages:replace` (see [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear)). When `meta` is a table with a `compact` field, its value must be `'pin'`, `'discard'`, or `json.null` (see [Steering compaction with `meta.compact`](#steering-compaction-with-metacompact)). Your Lua reads it as `record.meta`, and a tool that receives a record, such as a view passed in a tool call's arguments, receives its JSON form with `meta` in it.
 
 The model never receives `meta`: every message sent to it holds only `role`, `content`, `tool_call_id`, and `tool_calls`. A record that differs from an earlier send only in its `meta` therefore sends the same message, so after a change to `meta` alone the run log's chat record counts that message as already sent (see [Run events and records](04-how-a-prompt-runs.md#run-events-and-records)).
 
@@ -450,7 +450,7 @@ One chain of six calls stores six records in call order, a system record, a user
 
 ### The builder methods
 
-A builder method is a list method that appends one record at the end of the list and returns that same list. `messages` has five of them, `system`, `user`, `assistant`, `tool`, and `append`, plus `replace`, which works only inside a compactor and which [Editing a list with `replace`](#editing-a-list-with-replace) covers:
+A builder method is a list method that appends one record at the end of the list and returns that same list. `messages` has five of them, `system`, `user`, `assistant`, `tool`, and `append`, plus `replace`, `prune`, and `clear`, which work outside a running loop and which [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear) covers:
 
 | Call | Appends |
 |---|---|
@@ -462,7 +462,7 @@ A builder method is a list method that appends one record at the end of the list
 
 The list methods are colon methods, so the list itself is the first argument: you write `messages:user("hi")`, and the colon passes `messages` in. Each of the four builders named after a message role sets the new record's `role` from the method you called, `system`, `user`, `assistant`, or `tool`, and leaves out any field you pass as `nil`, so a record holds `tool_calls` or `meta` only when you pass it. Each builder takes the record's [`meta`](#record-metadata-with-meta) as its optional last argument.
 
-Message lists are the only Engine values with colon-call methods. Read-only fields are all a model handle has, and you run a round on its model by passing it first to `models.infer(h, prompt)` or `models.loop(h, compactor?)` (see [Model handles](10-models.md#model-handles), and [Running on a model handle](#running-on-a-model-handle) for `models.loop`).
+Message lists are the only Engine values with colon-call methods. Read-only fields are all a model handle has, and you run a round on its model by passing it first to `models.infer(h, prompt)`, `models.loop(h)`, or `models.compact(h)` (see [Model handles](10-models.md#model-handles), and [Running on a model handle](#running-on-a-model-handle) for `models.loop`).
 
 ### Adding user and system records
 
@@ -575,10 +575,10 @@ false|lua|3
 The error value (see [Error values](05-lua-environment.md#error-values)) has kind `lua`, and the list still holds its three records. Its message points at the line of the refused call and names the position the record would take, `messages[4]`:
 
 ````text
-system-first.md:11: messages[4] is a system message after a non-system message; system messages lead the list, and only a compactor can change the leading block. The Lua code failed at runtime. Fix the code at this location.
+system-first.md:11: messages[4] is a system message after a non-system message; system messages lead the list, and only replace can change the leading block. The Lua code failed at runtime. Fix the code at this location.
 ````
 
-`messages:append(record)` with a system record after a non-system record raises the same error. Any builder, `append`, or `replace` call that would leave a system record after a record of another message role fails, names the position of the first such record, and leaves the list unchanged. To change the leading block itself, call `replace` inside a compactor (see [Editing the leading system block](#editing-the-leading-system-block)).
+`messages:append(record)` with a system record after a non-system record raises the same error. Any builder, `append`, or `replace` call that would leave a system record after a record of another message role fails, names the position of the first such record, and leaves the list unchanged. To change the leading block itself, call `messages:replace` (see [Editing the leading system block](#editing-the-leading-system-block)).
 
 ### When records are checked
 
@@ -664,6 +664,7 @@ Tool calls:
 
 Metadata:
 
+- `messages[{index}] meta.compact must be "pin" or "discard"` comes from a `meta` object whose `compact` field is neither `'pin'`, `'discard'`, nor `json.null`.
 - `messages[{index}] meta is {size} bytes as JSON; the limit is 8192 bytes` comes from a `meta` whose compact JSON form takes more than 8192 bytes, where `{size}` is that form's length in bytes.
 
 Nesting:
@@ -677,7 +678,7 @@ Size:
 
 System placement:
 
-- `messages[{index}] is a system message after a non-system message; system messages lead the list, and only a compactor can change the leading block` comes from a system record added after any non-system record, where `{index}` is the new record's position.
+- `messages[{index}] is a system message after a non-system message; system messages lead the list, and only replace can change the leading block` comes from a system record added after any non-system record, where `{index}` is the new record's position.
 
 ## Reading records
 
@@ -729,7 +730,7 @@ The length counts the records `models.loop` appends as well. It is `2` after a l
 
 You read a single record from the list by its 1-based index with `messages[i]`, as in `messages[2].tool_calls`, `messages[3].role`, or `return messages[#messages].content`. `messages[i]` returns the message record at position `i`, and you read its fields such as `role` and `content` directly, as in `messages[2].content` or `messages[1].role .. ':' .. messages[1].content`.
 
-Because `#messages` gives the number of records, it names the position of the last one, so `messages[#messages]` is the latest message, such as the reply `models.loop` just appended. A block ending with `models.loop()` and then `return messages[#messages].content` returns the model's reply, such as `pong`. The same position works in other calls: after `messages:system('s'):user('u'):assistant('a')`, the call `messages:replace(#messages, #messages)` inside a compactor targets the third record (see [Editing a list with `replace`](#editing-a-list-with-replace)). `messages[i]` also works inside a numeric `for` loop, as in `for i = 3, 6 do ids[#ids + 1] = messages[i].tool_call_id end`.
+Because `#messages` gives the number of records, it names the position of the last one, so `messages[#messages]` is the latest message, such as the reply `models.loop` just appended. A block ending with `models.loop()` and then `return messages[#messages].content` returns the model's reply, such as `pong`. The same position works in other calls: after `messages:system('s'):user('u'):assistant('a')`, the call `messages:replace(#messages, #messages)` targets the third record (see [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear)). `messages[i]` also works inside a numeric `for` loop, as in `for i = 3, 6 do ids[#ids + 1] = messages[i].tool_call_id end`.
 
 A position outside the list reads `nil` instead of raising an error. Put this block in the `Read` section of `read-records` in place of the first one:
 
@@ -801,16 +802,14 @@ return n .. '|' .. #messages
 
 The walk ends after three passes, with `#messages` at `6`. `ipairs(messages)` reads the live list instead, so records appended during the walk are visited too, and a loop that appends a record on each pass keeps going as long as it keeps appending.
 
-`pairs(messages)` also reads the live list at every step. It stops early when the list shrinks below the next position it would visit, so a compaction that runs `messages:replace(2, 3)` at `i == 1` on a three-record list ends the walk after position 1, and a record replaced ahead of the walk shows its new content. This block rewrites a record through `models.compact` (see [Editing a list with `replace`](#editing-a-list-with-replace)) and appends another during one walk:
+`pairs(messages)` also reads the live list at every step. It stops early when the list shrinks below the next position it would visit, so running `messages:replace(2, 3)` at `i == 1` on a three-record list ends the walk after position 1, and a record replaced ahead of the walk shows its new content. This block rewrites a record with `messages:replace` (see [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear)) and appends another during one walk:
 
 ````lua
 messages:user('u1'):assistant('a1'):user('u2')
 local seen = {}
 for i, record in pairs(messages) do
   if i == 1 then
-    models.compact(function(reason)
-      messages:replace(3, 3, { role = 'user', content = 'u2b' })
-    end, 'rewrite the last question')
+    messages:replace(3, 3, { role = 'user', content = 'u2b' })
     messages:user('u3')
   end
   seen[#seen + 1] = i .. ':' .. record.content
@@ -898,9 +897,9 @@ Store or insert a record's fields, such as `messages[i].content`, rather than th
 - A prose reference to a global holding a view (see [Inserting Lua globals by bare name](07-substitution.md#inserting-lua-globals-by-bare-name)) fails with ``global `{name}` is a userdata; bare globals in prose must be JSON data``.
 - `json.encode(messages[1])` fails with `json.encode: value must be JSON data, got userdata`, and a view anywhere inside the value you encode fails the same way at its path, so encode `messages[i].content` or a plain table of the fields you need instead (see [Encoding and decoding JSON with `json`](05-lua-environment.md#encoding-and-decoding-json-with-json)).
 
-## Editing a list with `replace`
+## Editing a list with `replace`, `prune`, and `clear`
 
-Here you rewrite, remove, insert, and merge the records of the list with `replace`, which works only inside a compactor, and run a compactor on demand with `models.compact`.
+Here you rewrite, remove, insert, and merge the records of the list with `replace`, drop records marked `meta.compact = "discard"` with `prune`, and empty the list with `clear`.
 
 ````markdown
 ---
@@ -916,9 +915,7 @@ messages:user('u1')
 messages:append({ role = 'assistant', content = 'a1' })
 messages:user('u2')
 messages:append({ role = 'assistant', content = 'a2' })
-models.compact(function(reason)
-  messages:replace(3, 3, { role = 'user', content = 'u2b' })
-end, 'rewrite the second question')
+messages:replace(3, 3, { role = 'user', content = 'u2b' })
 local out = {}
 for i = 1, #messages do out[i] = messages[i].content end
 return table.concat(out, ' ')
@@ -931,10 +928,10 @@ u1 a1 u2b a2
 
 The block builds the four records `u1 a1 u2 a2`, then rewrites the third one. `replace` is the list method that changes records already in the list, while `append` adds a record at the end (see [Building a message list](#building-a-message-list)). `messages:replace(first, last, records...)` replaces the records at 1-based positions `first` through `last`, inclusive, with the records that follow, and returns the list. Here the range is position 3 alone, which holds `u2`, and the one new record takes its place, so record 3 reads `u2b` and every other record stays where it is.
 
-Rewriting history is compaction, so `replace` works only while a compactor runs. A compactor is a function that edits `messages` in place: the loop calls one when a round overflows the model's context window (see [Compactors and context exhaustion](#compactors-and-context-exhaustion)), and `models.compact(compactor, reason)` calls one on demand, outside any loop, as the block above does. The compactor receives the reason string you pass, here `rewrite the second question`. Called anywhere else, `replace` raises:
+`replace`, `prune`, and `clear` work whenever no `models.loop` or `models.compact` call is running in the section. Called while a loop or a compaction is running, such as inside an adhoc tool's handler, each raises:
 
 ````text
-replace works only inside a compactor; rewrite history with models.compact(compactor, reason)
+cannot edit messages while a loop or compaction is running in this section
 ````
 
 Each new record is a message record table (see [Message records](#message-records)). Its `role` field names the message role of the speaker, as in `{ role = 'user', content = 'changed' }`, its `content` field holds the message text, as in `content = 'changed'`, and it may set [`meta`](#record-metadata-with-meta). To swap the last message for a short user message, pass the last position as both bounds:
@@ -943,9 +940,9 @@ Each new record is a message record table (see [Message records](#message-record
 messages:replace(#messages, #messages, { role = 'user', content = 'zz' })
 ````
 
-The records after the range are optional, and their count may differ from the size of the range. The examples below start from the same four records `u1 a1 u2 a2`, with only the `replace` line inside the compactor of `edit-list` changed.
+The records after the range are optional, and their count may differ from the size of the range. The examples below start from the same four records `u1 a1 u2 a2`, with only the `replace` line of `edit-list` changed.
 
-### Removing records with `replace`
+### Removing records with `replace`, `prune`, and `clear`
 
 Call `replace` with a range alone to delete that range:
 
@@ -964,7 +961,7 @@ u1 a2
 ````lua
 messages:user('hello')
 models.loop()
-models.compact(function(reason) messages:replace(#messages, #messages) end, "drop the failed reply")
+messages:replace(#messages, #messages)
 return #messages
 ````
 
@@ -973,6 +970,8 @@ return #messages
 ````
 
 The loop leaves two records, and removing the terminal record shrinks the list back to the one user record. Because every earlier record stays in place, a list of a system record, a user record, and an assistant reply keeps its first 2 records when you drop the reply, so the next request starts with the same 2 messages as the 3-message request before it.
+
+`messages:prune()` removes every record marked `meta = { compact = "discard" }`, and any assistant tool-call batch whose assistant record or all of whose tool results carry that mark, in one synchronous call without invoking a model, and returns `messages`. `messages:clear()` removes every record from `messages`, keeps the frozen tool sets and the last send record intact, and returns `messages`.
 
 ### Inserting records with `replace`
 
@@ -1000,22 +999,20 @@ s summary
 
 The four records `u1 a1 u2 a2` give way to two: a system record `s` and a user record `summary`.
 
-Replacing a range with a single record merges the range. On a list whose records 2 to 4 are a user record, an assistant record, and a user record, `messages:replace(2, 4, { role = 'user', content = 'one and two' })` merges the three into one user record at position 2, and a loop run on the list afterward still sends its next round. [Writing your own compactor](#writing-your-own-compactor) shows a compactor that summarizes older turns into one record this way.
+Replacing a range with a single record merges the range. On a list whose records 2 to 4 are a user record, an assistant record, and a user record, `messages:replace(2, 4, { role = 'user', content = 'one and two' })` merges the three into one user record at position 2, and a loop run on the list afterward still sends its next round.
 
 ### Editing the leading system block
 
-`replace` inside a compactor is how you change or remove the [leading system block](#the-leading-system-block), the system records at the front of the list. A replace may rewrite or grow that block, as long as every system record stays ahead of the first non-system record. Put this block in the `Edit` section of `edit-list` in place of the first one:
+`replace` is how you change or remove the [leading system block](#the-leading-system-block), the system records at the front of the list. A replace may rewrite or grow that block, as long as every system record stays ahead of the first non-system record. Put this block in the `Edit` section of `edit-list` in place of the first one:
 
 ````lua
 messages:append({ role = 'system', content = 's1' })
 messages:append({ role = 'system', content = 's2' })
 messages:user('u')
-models.compact(function(reason)
-  messages:replace(1, 2,
-    { role = 'system', content = 'one' },
-    { role = 'system', content = 'two' },
-    { role = 'system', content = 'three' })
-end, 'expand the rules')
+messages:replace(1, 2,
+  { role = 'system', content = 'one' },
+  { role = 'system', content = 'two' },
+  { role = 'system', content = 'three' })
 local out = {}
 for i = 1, #messages do out[i] = messages[i].content end
 return table.concat(out, ' ')
@@ -1027,36 +1024,34 @@ one two three u
 
 The two system records at positions 1 and 2 give way to three, and the user record moves to position 4, still behind every system record.
 
-To rewrite the system message, replace position 1 with a record whose `role` is `system`, as in `messages:replace(1, 1, { role = "system", content = "new rules" })`. This works even after a loop has sent the list, so a compaction that runs `messages:replace(1, 1, { role = 'system', content = 'other' })` between two loop calls changes the instructions the next call sends.
+To rewrite the system message, replace position 1 with a record whose `role` is `system`, as in `messages:replace(1, 1, { role = "system", content = "new rules" })`. This works even after a loop has sent the list, so running `messages:replace(1, 1, { role = 'system', content = 'other' })` between two loop calls changes the instructions the next call sends.
 
-The leading-block rule is checked on the whole edited list. An edit that would leave a system record behind a non-system record raises the late-system error (see [System records lead the list](#system-records-lead-the-list)), which names the position of the first late record after the edit and ends `only a compactor can change the leading block`. On the three records `s1 s2 u`:
+The leading-block rule is checked on the whole edited list. An edit that would leave a system record behind a non-system record raises the late-system error (see [System records lead the list](#system-records-lead-the-list)), which names the position of the first late record after the edit and ends `only replace can change the leading block`. On the three records `s1 s2 u`:
 
 - `messages:replace(4, 3, { role = 'system', content = 'late' })` would append a system record after `u`, so it is refused naming `messages[4]`.
 - `messages:replace(1, 1, { role = 'user', content = 'u0' })` would leave `s2` behind the new user record, so it is refused naming `messages[2]`, where `s2` would land.
 
 A refused late-system edit leaves the list unchanged.
 
-### Compacting between loop calls
+### Editing between loop calls
 
-You can compact the list after a loop has sent it, and the next request uses the edited messages. After a compaction that runs `messages:replace(4, 4, { role = 'user', content = 'changed' })` on a list that a loop has already sent, the next request matches the earlier one through position 3 and differs from it starting at position 4. The run log records only what each request adds, so after a compaction the next request logs the changed records from the first difference on, once, and later rounds log only their new messages again.
+You can edit the list after a loop has sent it, and the next request uses the edited messages. After `messages:replace(4, 4, { role = 'user', content = 'changed' })` on a list that a loop has already sent, the next request matches the earlier one through position 3 and differs from it starting at position 4. The run log records only what each request adds, so after an edit the next request logs the changed records from the first difference on, once, and later rounds log only their new messages again.
 
 ### Editing a record through its view
 
-A [record view](#reading-records), the value `messages[i]` reads, is read-only, so you change a record by rewriting it in the list with `replace` inside a compactor, building the new record from the view's fields. Put this block in the `Chat` section of `first-chat`:
+A [record view](#reading-records), the value `messages[i]` reads, is read-only, so you change a record by rewriting it in the list with `replace`, building the new record from the view's fields. Put this block in the `Chat` section of `first-chat`:
 
 ````lua
 messages:user('hello')
 models.loop()
-models.compact(function(reason)
-  local last = messages[#messages]
-  messages:replace(#messages, #messages, { role = last.role, content = last.content .. ' (edited)' })
-end, 'mark the reply as edited')
+local last = messages[#messages]
+messages:replace(#messages, #messages, { role = last.role, content = last.content .. ' (edited)' })
 return messages[#messages].content
 ````
 
 The run result is the model's reply followed by ` (edited)`. Every view field, `role` and `content` included, reads the same value as the record it comes from, so `last.role` is `'assistant'` and `last.content` is the reply text.
 
-A view also works as the record argument of `replace` and of `append`. A view saved in a local still holds its record after `replace` removes that record from the list, so these three lines inside a compactor put the same record back at the front:
+A view also works as the record argument of `replace` and of `append`. A view saved in a local still holds its record after `replace` removes that record from the list, so these three lines put the same record back at the front:
 
 ````lua
 local first = messages[1]
@@ -1064,15 +1059,15 @@ messages:replace(1, 1)
 messages:replace(1, 0, first)
 ````
 
-Assigning to any field of a view raises an error whose message names `models.compact`, the way to rewrite a record instead:
+Assigning to any field of a view raises an error whose message names `replace`, `prune`, and `clear`, the ways to rewrite records instead:
 
 ````text
-records read from messages are read-only; rewrite history with models.compact(compactor, reason)
+records read from messages are read-only; rewrite history with replace, prune, or clear
 ````
 
 The same error comes from assigning a record field (`role`, `content`, `tool_calls`, `tool_call_id`, or `meta`), a key that is not a record field such as `extra`, or `nil`, so you cannot attach data to a view. Set a record's [`meta`](#record-metadata-with-meta) when you add or replace it instead. A refused assignment to a view leaves the list unchanged.
 
-The list itself refuses assignment too. Assigning to any index or field of the list, including `messages[#messages] = nil`, raises the error [`messages` is the section entry's conversation](#messages-is-the-section-entrys-conversation) shows, which points you to `append` and `models.compact`. Assigning `nil` is refused like any other value, and a refused assignment leaves the list unchanged. To drop the last record, run a compactor that calls `messages:replace(#messages, #messages)`.
+The list itself refuses assignment too. Assigning to any index or field of the list, including `messages[#messages] = nil`, raises the error [`messages` is the section entry's conversation](#messages-is-the-section-entrys-conversation) shows, which points you to `append`, `replace`, `prune`, and `clear`. Assigning `nil` is refused like any other value, and a refused assignment leaves the list unchanged. To drop the last record, call `messages:replace(#messages, #messages)`.
 
 ### The `replace` range rule
 
@@ -1086,11 +1081,11 @@ A bound can be an integer or a float with no fractional part, which works as its
 
 ### When `replace` refuses an edit
 
-A refused `replace` raises a `lua`-kind [error value](05-lua-environment.md#error-values) at the call and leaves the list unchanged. Its message holds the refusal text shown below between the `replace` line and the Lua runtime prose, as [When records are checked](#when-records-are-checked) describes. `replace` applies its records as one edit, so one bad record in the call leaves the list untouched. It checks that a compactor is running first, then `first`, then `last`, then the range, before it looks at any record, so a bad range is reported even when the records are also bad. Inside a compactor, a refusal the compactor does not catch with `pcall` fails the compaction, which puts the records back as they were before the compactor ran and raises the same error (see [When a compaction fails](#when-a-compaction-fails)).
+A refused `replace` raises a `lua`-kind [error value](05-lua-environment.md#error-values) at the call and leaves the list unchanged. Its message holds the refusal text shown below between the `replace` line and the Lua runtime prose, as [When records are checked](#when-records-are-checked) describes. `replace` applies its records as one edit and checks the cross-record structural rules (see [Cross-record errors](#cross-record-errors)), so one bad record or broken tool-call batch leaves the list untouched. It checks that no loop is running first, then `first`, then `last`, then the range, before it looks at any record, so a bad range is reported even when the records are also bad.
 
 A bound that is not a whole number fails with `replace first must be an integer, got ...`, or the same message naming `last`. A number with a fraction shows its value, and any other value shows its Lua type:
 
-| Call inside a compactor | Message |
+| Call | Message |
 | --- | --- |
 | `messages:replace(1.5, 2)` | `replace first must be an integer, got 1.5` |
 | `messages:replace(1, '2')` | `replace last must be an integer, got string` |
@@ -1218,18 +1213,18 @@ A stop is not a message. A stop that lands while a round waits raises `canceled`
 
 Each round that returns an answer ends in exactly one of four outcomes the loop acts on, and the loop judges them in this fixed order:
 
-1. A context overflow, which the compactor handles by rewriting the list before the loop retries the round once (see [Compactors and context exhaustion](#compactors-and-context-exhaustion)).
+1. A context overflow, which the Engine's compactor handles by rewriting the list before the loop retries the round once (see [Compaction and context exhaustion](#compaction-and-context-exhaustion)).
 2. A request for tool calls, which starts a tool round (see [Tool rounds and the round cap](#tool-rounds-and-the-round-cap)).
 3. A non-empty text reply, which the loop appends as the terminal record before it returns.
 4. The clean exit: an empty reply that finishes with `stop` after at least one answered tool call (see [Empty replies and finish reasons](#empty-replies-and-finish-reasons)).
 
-Any other answer raises an `empty_model_reply` error. Two more rules shape every call: `models.loop` stops at the round cap (see [Setting the round cap](#setting-the-round-cap)), and its default compactor is `compactors.fail` (see [Choosing a compactor for a call](#choosing-a-compactor-for-a-call)). After a text reply or the clean exit, the loop reads its chain's inbox once more before it returns, unless its round cap is spent, and a message it finds there starts another round (see [Messages that arrive while the loop runs](#messages-that-arrive-while-the-loop-runs)).
+Any other answer raises an `empty_model_reply` error. `models.loop` stops at the round cap (see [Setting the round cap](#setting-the-round-cap)). After a text reply or the clean exit, the loop reads its chain's inbox once more before it returns, unless its round cap is spent, and a message it finds there starts another round (see [Messages that arrive while the loop runs](#messages-that-arrive-while-the-loop-runs)).
 
-While the run is being canceled, an error that an adhoc tool handler or a compactor raises is raised again at once, unchanged, so the cancellation ends the conversation. A handler that returns normally during the cancellation still has its result reported.
+While the run is being canceled, an error that an adhoc tool handler raises is raised again at once, unchanged, so the cancellation ends the conversation. A handler that returns normally during the cancellation still has its result reported.
 
 ### Running the loop again on the same list
 
-The section's list lasts across several `models.loop` calls, so you append a new user record between them, and each call continues the conversation by sending what earlier calls leave in the list, earlier replies included. A call wrapped as `pcall(models.loop)` runs the same way and still appends the reply, as the chat in [Common conversation shapes](#common-conversation-shapes) does. A call made after an earlier loop returned or raised runs normally, but a loop started while another loop or a compactor is running in the same section raises an error (see [Argument errors](#argument-errors)).
+The section's list lasts across several `models.loop` calls, so you append a new user record between them, and each call continues the conversation by sending what earlier calls leave in the list, earlier replies included. A call wrapped as `pcall(models.loop)` runs the same way and still appends the reply, as the chat in [Common conversation shapes](#common-conversation-shapes) does. A call made after an earlier loop returned or raised runs normally, but a loop started while another loop or a compaction is running in the same section raises an error (see [Argument errors](#argument-errors)).
 
 When every reply is plain text with no tool calls, the list fits the model's context window, and the chain's inbox stays empty, each `models.loop` call makes exactly one model request and returns, so two calls make two requests. Each such call adds exactly one `assistant` record, so two user records leave four records alternating `user` and `assistant`, with the replies at positions 2 and 4, as that chat's `4|first reply|second reply` shows.
 
@@ -1237,7 +1232,7 @@ When every reply is plain text with no tool calls, the list fits the model's con
 
 ### Which model a loop round runs on
 
-`models.loop(compactor?)`, called with no model handle, runs each round on the chain's current model. A run's first top-level section starts on the model the Host gave the `default` role (see [Where a chain starts](10-models.md#where-a-chain-starts)). `models.use` changes the model from there (see [The current model](10-models.md#the-current-model) and [Selecting a role with `models.use`](10-models.md#selecting-a-role-with-modelsuse)). The current model belongs to the chain, so a `models.use` call lasts across sections until the next one. The loop reads the current model again each time it sends a round, the retry after a compaction included, so a compactor that calls `models.use` moves the retry to the model it selects. The list survives a model change, so one conversation can move between models:
+`models.loop()`, called with no model handle, runs each round on the chain's current model. A run's first top-level section starts on the model the Host gave the `default` role (see [Where a chain starts](10-models.md#where-a-chain-starts)). `models.use` changes the model from there (see [The current model](10-models.md#the-current-model) and [Selecting a role with `models.use`](10-models.md#selecting-a-role-with-modelsuse)). The current model belongs to the chain, so a `models.use` call lasts across sections until the next one. The loop reads the current model again each time it sends a round, the retry after a compaction included. The list survives a model change, so one conversation can move between models:
 
 ````markdown
 ---
@@ -1295,9 +1290,7 @@ return messages[#messages].content
 
 `Draft` runs on the chain's current model, the model the Host gave the `default` role, and keeps the draft in `var` (see [Keeping state in `var`](05-lua-environment.md#keeping-state-in-var)). `Review` starts with its own empty list and passes the handle that `models.get('strong')` returns to `models.loop`, so every round of that call runs on the model that fills `strong`, and the run result is the review. On a Host whose role map gives `strong` its own model, the draft and the review come from different models. With a one-model map both come from the same model.
 
-`models.loop(model, compactor?)` takes a model handle (see [Model handles](10-models.md#model-handles)) as its first argument. It uses the same `messages` list that `models.loop(compactor?)` uses. Every round of the call, at any point in the section entry and including the retry after a compaction, runs on the handle's own frozen binding instead of the chain's current model. The call leaves the chain's current model as it was, so a `models.loop()` or `models.infer(prose)` after it still runs on the model the chain was on before it.
-
-The compactor is optional in both forms and follows the same rules with a handle, where it sets what happens when a round overflows the model's context window (see [Choosing a compactor for a call](#choosing-a-compactor-for-a-call)). With a handle, pass it as the second argument, as in `models.loop(handle, compactor)` or `models.loop(other, compactors.fail)`. Leaving it out, or passing an explicit `nil` after the handle, as in `models.loop(handle, nil)`, selects the default.
+`models.loop(model)` takes a model handle (see [Model handles](10-models.md#model-handles)) as its argument. It uses the same `messages` list that `models.loop()` uses. Every round of the call, at any point in the section entry and including the summary `infer` round and the retry after a compaction, runs on the handle's own frozen binding instead of the chain's current model. The call leaves the chain's current model as it was, so a `models.loop()` or `models.infer(prose)` after it still runs on the model the chain was on before it. Passing an explicit `nil`, as in `models.loop(nil)`, runs on the chain's current model just as `models.loop()` does.
 
 You can keep using the list after a loop returns, appending another user record and running the loop again, even on a different model, and each `models.loop` call appends its own terminal record. Put this block in the `Review` section of `second-opinion`:
 
@@ -1353,18 +1346,17 @@ end
 return messages[#messages].content
 ````
 
-When the round succeeds, `pcall` returns `true`, and the run result is the reply. Every failure of `models.loop` is raised at the call, so one `pcall` around the call catches them all (see [Raising and catching errors](05-lua-environment.md#raising-and-catching-errors)). A failure that the loop or the Engine raises is an [error value](05-lua-environment.md#error-values) with a `kind` field, extra fields for that kind, and a readable message through `tostring(err)`, which starts with the prompt file and line it points at (see [Where an error points](16-limits-and-errors.md#where-an-error-points)). After a failed loop you branch on `err.kind`, here on `tool_loop_exhausted` (see [Tool rounds and the round cap](#tool-rounds-and-the-round-cap)) and `context_exhausted` (see [Compactors and context exhaustion](#compactors-and-context-exhaustion)), and raise any error you do not handle again with `error(err)`.
+When the round succeeds, `pcall` returns `true`, and the run result is the reply. Every failure of `models.loop` is raised at the call, so one `pcall` around the call catches them all (see [Raising and catching errors](05-lua-environment.md#raising-and-catching-errors)). A failure that the loop or the Engine raises is an [error value](05-lua-environment.md#error-values) with a `kind` field, extra fields for that kind, and a readable message through `tostring(err)`, which starts with the prompt file and line it points at (see [Where an error points](16-limits-and-errors.md#where-an-error-points)). After a failed loop you branch on `err.kind`, here on `tool_loop_exhausted` (see [Tool rounds and the round cap](#tool-rounds-and-the-round-cap)) and `context_exhausted` (see [Compaction and context exhaustion](#compaction-and-context-exhaustion)), and raise any error you do not handle again with `error(err)`.
 
 Without a `pcall`, a failed `models.loop` ends the block at the call, and the rest of the block after it does not run.
 
 ### The loop's arguments
 
-`models.loop` takes two optional arguments, in this order:
+`models.loop` takes one optional argument:
 
 - `model`, optional: a model handle, which runs every round of the call on the handle's frozen binding (see [Running on a model handle](#running-on-a-model-handle)). Without it, the loop runs on the chain's current model.
-- `compactor`, optional: a function, which the loop uses as given, or `nil` for `compactors.fail` (see [Choosing a compactor for a call](#choosing-a-compactor-for-a-call)).
 
-So the two forms are `models.loop(compactor?)` and `models.loop(model, compactor?)`, and both run over the section entry's `messages`.
+So the two forms are `models.loop()` and `models.loop(model)`, and both run over the section entry's `messages`.
 
 A call that breaks these rules is refused with a `lua`-kind error value raised at the call, so a `pcall` around the call catches it. Its message is `{file}:{line}: {refusal}. The Lua code failed at runtime. Fix the code at this location.`, where `{line}` is the line of the `models.loop` call and `{refusal}` is one of the refusal texts below. A refused call raises before the loop starts and before any model request is sent, and it leaves the list unchanged: `#messages` reports the same length after the refusal as before it.
 
@@ -1372,45 +1364,36 @@ A call that breaks these rules is refused with a `lua`-kind error value raised a
 
 `models.loop` checks its arguments in a fixed order and reports only the first failure:
 
-1. The first argument is read first. A model handle there is the `model` argument, and any other value is in the compactor position.
-2. The argument count: at most one argument may follow the optional model handle.
-3. The compactor's type, and with no compactor the read of `compactors.fail`.
-4. Whether a loop or a compactor is already running in the section entry.
-5. The read of `sys.taskid`.
+1. The argument count: at most one argument may be passed.
+2. Whether a non-nil argument is a model handle.
+3. Whether a loop or a compaction is already running in the section entry.
+4. The read of `sys.taskid`.
 
-So `models.loop(1, 5)` reports the count error, and `models.loop(1)` reports the compactor error, even when another loop is running.
+So `models.loop(1, 5)` reports the count error, and `models.loop(1)` reports the handle error, even when another loop is running.
 
-`models.loop` takes at most one argument after the optional model handle, and every value passed counts, trailing `nil`s included. So `models.loop(nil, nil)` raises this, and so does `models.loop(other, nil, nil)` when `other` holds a model handle. Both raise before any round runs:
-
-````text
-models.loop takes (compactor?) or (model, compactor?)
-````
-
-`models.loop(nil)` and `models.loop(other, nil)` start the loop with the default compactor.
-
-A compactor other than a function or `nil` raises an error naming the Lua type passed, before any request is sent:
+`models.loop` takes at most one argument, and every value passed counts, trailing `nil`s included. So `models.loop(nil, nil)` raises this, and so does `models.loop(other, nil)` when `other` holds a model handle. Both raise before any round runs:
 
 ````text
-compactor must be a function, got integer
+models.loop takes () or (model)
 ````
 
-The message names an integer `integer` and every other value by Lua's `type()` name. A float reads `number`, a string reads `string`, and a table reads `table`. Any userdata reads `userdata`, including `messages` itself, a record view, and `json.null`, the JSON null that a tool result holds. A model handle reads `userdata` only in the compactor position after a leading handle, as in `models.loop(other, another_handle)`, because a handle in the first position is the `model` argument and never reaches the compactor check.
+`models.loop()` and `models.loop(nil)` start the loop on the section's current model.
 
-With no compactor, `models.loop` reads `compactors.fail`, and every call reads `sys.taskid` to learn whether it runs in a task. A read of either that would look into a [weak table](05-lua-environment.md#weak-tables) raises an error that names the read and the table, before any request is sent:
+An argument other than a model handle or `nil` raises an error naming the Lua type passed, before any request is sent:
 
 ````text
-models.loop reads compactors.fail, and compactors must not be a table whose __index leads to a weak table, one whose metatable sets __mode: the entries the collector leaves in it are not the same in two runs
+model must be a model handle, got integer
 ````
 
-The Engine's own `compactors` holds `fail`, and its own `sys` holds `taskid`, so only a prompt that took `fail` out of `compactors`, or put a table of its own in the `sys` global, and then put a table with weak values behind an `__index`, meets this error. A `compactors` or a `sys` that is itself a weak table raises it with the words of a weak table after `must not be`.
+The message names an integer `integer` and every other value by Lua's `type()` name. A float reads `number`, a string reads `string`, a function reads `function`, and a table reads `table`. Any userdata other than a model handle reads `userdata`, including `messages` itself, a record view, and `json.null`, the JSON null that a tool result holds.
 
-A loop runs to its end before another can start in the same section. A loop started while a loop or a compactor runs there raises this, whether it starts in an adhoc tool's handler (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)), in a compactor the loop called for an overflow, or in a compactor `models.compact` runs:
+A loop runs to its end before another can start in the same section. A loop started while a loop or a compaction runs there raises this, such as in an adhoc tool's handler (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)):
 
 ````text
-a loop or a compactor is already running in this section; ask a side question with models.infer(prompt)
+a loop or a compaction is already running in this section; ask a side question with models.infer(prompt)
 ````
 
-`models.infer` and `tools.call` stay allowed inside handlers and compactors, so a handler that needs a model's answer asks with `models.infer` instead. In this block, the model calls an adhoc tool whose handler tries to start a loop:
+`models.infer` and `tools.call` stay allowed inside handlers, so a handler that needs a model's answer asks with `models.infer` instead. In this block, the model calls an adhoc tool whose handler tries to start a loop:
 
 ````lua
 tools.offer(tools.adhoc({ name = 'nested', description = 'Starts another loop' }, function()
@@ -1425,7 +1408,7 @@ return messages[3].content
 When the model calls `nested` and then answers `done`, the run result is the handler's `tostring(err)`, which it returned as its tool result, with the line of the handler's `pcall`:
 
 ````text
-{file}:{line}: a loop or a compactor is already running in this section; ask a side question with models.infer(prompt). The Lua code failed at runtime. Fix the code at this location.
+{file}:{line}: a loop or a compaction is already running in this section; ask a side question with models.infer(prompt). The Lua code failed at runtime. Fix the code at this location.
 ````
 
 The outer loop keeps running, and a loop called after it returns, or after an earlier loop raised, runs normally. The refusal raises even after you rebind the global `error` to an empty function, because `models.loop` does not rely on your globals to raise.
@@ -1442,13 +1425,13 @@ A round refused this way stops before the freeze, so offers still work after it.
 
 Any failure while the loop prepares a round is raised at the `models.loop` call, where your `pcall` catches it like any other call error. That covers choosing the model, reading the section entry's tools, checking the list, the empty-list check among them, turning the list into the request, and reaching the model's provider.
 
-An error from a model request or a tool call inside the loop reaches you as the Engine's own error value, with its kind, fields, and prose unchanged and the line it points at in front of its message. When the model request itself fails, the loop raises that request's error the same way, pointing at the `models.loop` line. A request failure other than a context-window rejection or an empty reply, such as a backend or transport error, skips the compactor and is raised as the `models.loop` call's error.
+An error from a model request or a tool call inside the loop reaches you as the Engine's own error value, with its kind, fields, and prose unchanged and the line it points at in front of its message. When the model request itself fails, the loop raises that request's error the same way, pointing at the `models.loop` line. A request failure other than a context-window rejection or an empty reply, such as a backend or transport error, skips compaction and is raised as the `models.loop` call's error.
 
-A failure that the loop's rules decide to raise, such as `tool_loop_exhausted` or `empty_model_reply`, reaches your block as an error value whose message starts with the `models.loop` line, as `{file}:{line}: `. A string or table that your own compactor or adhoc tool handler raises with `error` reaches the `models.loop` caller unchanged: a string stays that string, and a table is the very same table, with no metatable added.
+A failure that the loop's rules decide to raise, such as `tool_loop_exhausted` or `empty_model_reply`, reaches your block as an error value whose message starts with the `models.loop` line, as `{file}:{line}: `. A string or table that your own adhoc tool handler raises with `error` reaches the `models.loop` caller unchanged: a string stays that string, and a table is the very same table, with no metatable added.
 
 A round refused for context overflow does not add records to the list, and records from rounds that have already completed stay in the list. A failed compaction puts back the records it started from (see [When a compaction fails](#when-a-compaction-fails)).
 
-`models.loop` raises kind `lua` when an argument or the message list breaks a rule, or when a loop or a compactor is already running. Left uncaught, a `lua`-kind loop error ends the run with the error code `lua_runtime` (see [Run error codes](16-limits-and-errors.md#run-error-codes)), and the run's message holds the error text and ends with ` (at {file}:{line})`, the prompt file and the line of the `models.loop` call. An argument error's message also holds Lua's own ``section `{section}` prologue:{line}:`` tags and a stack traceback before that ending (see [Error line numbers and locations](05-lua-environment.md#error-line-numbers-and-locations) and [Where an error points](16-limits-and-errors.md#where-an-error-points)).
+`models.loop` raises kind `lua` when an argument or the message list breaks a rule, or when a loop or a compaction is already running. Left uncaught, a `lua`-kind loop error ends the run with the error code `lua_runtime` (see [Run error codes](16-limits-and-errors.md#run-error-codes)), and the run's message holds the error text and ends with ` (at {file}:{line})`, the prompt file and the line of the `models.loop` call. An argument error's message also holds Lua's own ``section `{section}` prologue:{line}:`` tags and a stack traceback before that ending (see [Error line numbers and locations](05-lua-environment.md#error-line-numbers-and-locations) and [Where an error points](16-limits-and-errors.md#where-an-error-points)).
 
 ## Tool rounds and the round cap
 
@@ -1591,7 +1574,7 @@ The cap counts how many times the model is asked within one `models.loop` call, 
 
 - A round counts toward the cap as soon as it starts, including the final round where the model replies with text.
 - A tool round counts once no matter how many calls it holds or how many dispatches it takes.
-- The retry after a compaction does not count, so a round that overflows, compacts, and retries uses one round of the cap (see [Compactors and context exhaustion](#compactors-and-context-exhaustion)).
+- The retry after a compaction does not count, so a round that overflows, compacts, and retries uses one round of the cap (see [Compaction and context exhaustion](#compaction-and-context-exhaustion)).
 - The tally starts at zero for each loop call, so every `models.loop` call in a run gets its full cap, and two loops in one section can each make that many rounds.
 - The cap counts only the current call's own rounds, separately from the run's round counter that every round advances (see [The round counter and what each round reports](#the-round-counter-and-what-each-round-reports)), so rounds made earlier in the run never use up a later loop's cap.
 - The cap applies inside fanout arms (see [What an arm sees](14-fanout.md#what-an-arm-sees)) too.
@@ -1971,7 +1954,7 @@ When the chain's current model, the model the Host gave the `default` role, has 
 context_exhausted: precheck
 ````
 
-The 100,000-character message estimates to 25,004 tokens, and with the 512 tokens kept free for the reply, the total is far past the 4096-token window. The precheck refuses the request before it reaches the provider, and under the default compactor, `models.loop` raises an error value of kind `context_exhausted` whose `reason` is `precheck`. [Compactors and context exhaustion](#compactors-and-context-exhaustion) covers that error.
+The 100,000-character message estimates to 25,004 tokens, and with the 512 tokens kept free for the reply, the total is far past the 4096-token window. The precheck refuses the request before it reaches the provider, and because there are no earlier user turns to summarize, `models.loop` raises an error value of kind `context_exhausted` whose `reason` is `precheck`. [Compaction and context exhaustion](#compaction-and-context-exhaustion) covers that error.
 
 ### When the precheck runs
 
@@ -2048,10 +2031,10 @@ The count is then the remembered total plus the estimate for the records after t
 
 - The record right after the previously sent records is not an assistant reply, such as a user record or a tool record.
 - The list ends with the previously sent records, as when the exact sent request is sent again, or it holds fewer records than were sent.
-- The list no longer starts with exactly the records last sent, because a compaction rewrote, re-roled, summarized, or merged earlier records (see [Editing a list with `replace`](#editing-a-list-with-replace)). A rewritten, compacted, or merged list never reuses a provider count measured for another conversation.
+- The list no longer starts with exactly the records last sent, because an edit or a compaction rewrote, re-roled, summarized, or merged earlier records (see [Editing a list with `replace`, `prune`, and `clear`](#editing-a-list-with-replace-prune-and-clear)). A rewritten, compacted, or merged list never reuses a provider count measured for another conversation.
 - The provider has not yet reported token usage for any round on the list, as when the first reply comes without it.
 
-Dropping the reply and adding another user message also drops the anchor. After a compaction runs `messages:replace(#messages, #messages)` to remove the reply and `messages:user(...)` adds a new user record, the two adjacent user records merge into one in the request, so its first record no longer matches the one that was sent.
+Dropping the reply and adding another user message also drops the anchor. After `messages:replace(#messages, #messages)` removes the reply and `messages:user(...)` adds a new user record, the two adjacent user records merge into one in the request, so its first record no longer matches the one that was sent.
 
 The remembered total survives a round that does not report usage, so a conversation keeps its provider-measured count across that round as long as later requests pass the same checks. A round that reports token usage becomes the measurement for the next round's precheck to the same model, whatever that round's outcome, while a round that fails outright leaves the measurement as it was.
 
@@ -2073,11 +2056,11 @@ An overflow reason is the string that says which gate refused a request as too l
 | `precheck` | Runvil's own precheck, before sending | the request precheck overflowed the model's context window |
 | `provider` | The provider, after the request was sent | the provider rejected the request as exceeding the model's context window |
 
-You see the reason as the `reason` field of a `context_exhausted` error, testable as `err.reason == 'precheck'` or `err.reason == 'provider'`, and a compactor receives it as its argument (see [Compactors and context exhaustion](#compactors-and-context-exhaustion)).
+You see the reason as the `reason` field of a `context_exhausted` error, testable as `err.reason == 'precheck'` or `err.reason == 'provider'` (see [Compaction and context exhaustion](#compaction-and-context-exhaustion)).
 
-Every refusal by the precheck has the reason `precheck`. A round overflows with reason `precheck` when the conversation as it would be sent, plus the output reserve, exceeds the model's context window. The check refuses it before any request is sent, and `models.loop` hands the overflow to the compactor with the reason `precheck`. With the default compactor, a precheck refusal makes `models.loop` raise `context_exhausted` with `reason` equal to `precheck`, as in `long-notes`.
+Every refusal by the precheck has the reason `precheck`. A round overflows with reason `precheck` when the conversation as it would be sent, plus the output reserve, exceeds the model's context window. The check refuses it before any request is sent, and `models.loop` runs the built-in compactor. When there are no older turns before the last two user turns to discard or summarize, `models.loop` raises `context_exhausted` with `reason` equal to `precheck`, as in `long-notes`.
 
-A round overflows with reason `provider` when the provider rejects the request as too large for the model's context window, an overflow found on the provider's side rather than by Runvil's estimate. A request the precheck lets through can still overflow at the provider, so the provider's own overflow reply is the backstop. On a provider overflow, the loop calls the compactor with reason `provider` after that one request.
+A round overflows with reason `provider` when the provider rejects the request as too large for the model's context window, an overflow found on the provider's side rather than by Runvil's estimate. A request the precheck lets through can still overflow at the provider, so the provider's own overflow reply is the backstop. On a provider overflow, the loop runs the built-in compactor after that one request.
 
 ### How a provider overflow is recognized
 
@@ -2098,7 +2081,7 @@ A provider response with HTTP status 400 or 413 whose body contains one of these
 
 An error the provider sends inside an already started reply stream is classified as an overflow by the same phrases alone. Runvil classifies the provider's failure, and the loop acts only on that classification: a failure classified as a context overflow takes the provider overflow path during a section's model round instead of failing as a plain model error.
 
-A provider rejection counts as a context overflow only when its body contains an overflow phrase. An unrelated 400 rejection skips the compactor and ends the loop as the model failure `the model backend rejected the request (status 400)`. Any other failed provider response, such as any 5xx status, any status other than 400 or 413, or a 400 or 413 without an overflow phrase, skips the compactor too and is raised at the `models.loop` call as an error of kind `model_failure`.
+A provider rejection counts as a context overflow only when its body contains an overflow phrase. An unrelated 400 rejection skips compaction and ends the loop as the model failure `the model backend rejected the request (status 400)`. Any other failed provider response, such as any 5xx status, any status other than 400 or 413, or a 400 or 413 without an overflow phrase, skips compaction too and is raised at the `models.loop` call as an error of kind `model_failure`.
 
 A provider context overflow is reported as a failed model round, with a `model_turn_failed` event, and it reaches the loop as an overflow with reason `provider`, not as an error.
 
@@ -2108,334 +2091,129 @@ A precheck refusal is reported as a `model_turn_failed` event, the same way a fa
 
 - The run log keeps the chat records it had, so the log holds only the requests that left.
 - The list keeps its last recorded send, the one the run log counts as already sent, and the [provider anchor](#the-provider-anchor) keeps its measurement, each as it was.
-- The message list keeps its records and its length. A send refused for context overflow, by either gate, leaves the list as it was.
+- The message list keeps its records and its length. A send refused for context overflow, by either gate, leaves the list as it was when compaction cannot shorten it.
 - The round count stays where it was, and the request never gets a finish reason, because the refusal comes before a round runs.
 
 ### Sending again after a refusal
 
-Because a refused send leaves the list as it was, the message that was too large stays where you left it. Under the default compactor the loop raises, so you can catch the refusal, compact the list with `models.compact` (see [Compacting on demand with `models.compact`](#compacting-on-demand-with-modelscompact)), and run the loop again. Put this block in the `Send` section of `long-notes`:
+Because an uncompactable overflow leaves the list as it was, the message that was too large stays where you left it. You can catch the refusal, rewrite the message with `messages:replace`, and run the loop again. Put this block in the `Send` section of `long-notes`:
 
 ````lua
 messages:user(string.rep('x', 100000))
 local ok, err = pcall(models.loop)
 if not ok and err.reason == 'precheck' then
-  models.compact(function(reason)
-    messages:replace(#messages, #messages, { role = 'user', content = 'Summarize the notes in one line.' })
-  end, 'shorten the notes')
+  messages:replace(#messages, #messages, { role = 'user', content = 'Summarize the notes in one line.' })
   models.loop()
 end
 return messages[#messages].content
 ````
 
-With the 4096-token window, the first call is refused, `pcall` catches the error, and the compaction swaps the oversized message for a short one. The second `models.loop` call sends the request once it fits, and the run result is the model's reply. A compactor passed to `models.loop` does the same work inside one call, as [Compactors and context exhaustion](#compactors-and-context-exhaustion) shows.
+With the 4096-token window, the first call is refused because there are no earlier user turns to summarize, `pcall` catches the error, and `messages:replace` swaps the oversized message for a short one. The second `models.loop` call sends the request once it fits, and the run result is the model's reply.
 
-The send after a refusal and a compaction delivers the conversation as it now stands, earlier records plus the edited message, and the refused text never reaches the model. A caught precheck refusal does not fail the run, so the section keeps going and the run finishes with the section's result.
+The send after a refusal and an edit delivers the conversation as it now stands, earlier records plus the edited message, and the refused text never reaches the model. A caught precheck refusal does not fail the run, so the section keeps going and the run finishes with the section's result.
 
-## Compactors and context exhaustion
+## Compaction and context exhaustion
 
-Here you learn how a compactor rewrites `messages` in place when a round overflows the model's context window, how to run one on demand with `models.compact`, and how to catch and read the `context_exhausted` error raised when compaction cannot help.
+Here you learn how the Engine compacts `messages` in place when a round overflows the model's context window, how to steer compaction with `meta.compact`, how to run compaction on demand with `models.compact`, and how to catch and read the `context_exhausted` error raised when compaction cannot help.
 
 ````markdown
 ---
 name: long-notes
-description: Sends notes far longer than the model's context window.
+description: Summarizes older turns when the conversation overflows the context window.
 runvil: 0
 ---
 
 ## Send
 
 ```lua
+messages:system('be brief')
 messages:user(string.rep('x', 100000))
-local seen
-models.loop(function(reason)
-  seen = reason
-  messages:replace(1, 1, { role = 'user', content = 'Summarize the notes in one line.' })
-end)
-return seen .. '|' .. #messages .. '|' .. messages[1].content
+messages:assistant('a1')
+messages:user('q2')
+messages:assistant('a2')
+messages:user('q3')
+models.loop()
+return table.concat({
+  #messages, messages[2].content, tostring(messages[2].meta.summary),
+  messages[#messages].content,
+}, '|')
 ```
 ````
 
-With the 4096-token window, the run result is:
+When the summary round replies `short summary` and the retried round replies `done`, the run result is:
 
 ````text
-precheck|2|Summarize the notes in one line.
+6|Summary of the earlier conversation: short summary|true|done
 ````
 
-The function passed to `models.loop` is the compactor for this call. The call goes through these steps:
+When a round overflows, `models.loop` runs the Engine's built-in compactor:
 
-1. The precheck refuses the first round before its request is sent.
-2. The loop snapshots the list's records and calls the compactor with the overflow reason, here `precheck`.
-3. The compactor edits `messages` in place, replacing the oversized record with a short one, and returns.
-4. The loop checks the compacted list against the rules in [The rules a compaction must pass](#the-rules-a-compaction-must-pass), then retries the round once, without counting the retry against the round cap.
-5. The retried round fits, the model replies, and the loop appends the reply as the terminal record, so the list ends with 2 records.
+1. The precheck (or the provider) refuses the round because the conversation exceeds the model's context window.
+2. The loop snapshots the list's records and partitions `messages` into the leading `system` block, the compaction window before the last two `user` turns, and the last two `user` turns (with any assistant and tool records that belong to them).
+3. Inside the compaction window, the Engine drops any record or tool-call batch marked `meta = { compact = "discard" }`, keeps any record or tool-call batch marked `meta = { compact = "pin" }` in order, and summarizes the remaining records through an `infer` round into one `user` record prefixed with `Summary of the earlier conversation: ` and marked `meta = { summary = true }`.
+4. The loop checks that the compacted list's token estimate is smaller than the snapshot's, then retries the round once without counting the retry against `max_tool_iterations`.
+5. The retried round fits, the model replies, and the loop appends the reply as the terminal record.
 
-`messages` is the same list before and after the compaction, and a view read before it still shows the record it was read from, such as the oversized notes. The Static Set stays attached through the compaction, so the retry sends the same tool schemas as the round that overflowed.
+`messages` is the same list before and after the compaction, and a view read before it still shows the record it was read from. The Static Set stays attached through the compaction, so the retry sends the same tool schemas as the round that overflowed.
 
-### Trimming the list after an overflow
+### How the summarization prompt is built
 
-A compactor that trims drops the oldest records and keeps the newest turn. This one keeps the leading system block and the newest user record with everything after it, and drops the records between them. Put this block in the `Send` section of `long-notes`:
+To summarize the records in the compaction window, the Engine walks backward from the newest summarizable record to the oldest within a 48,000-byte budget. Each record's content is encoded as compact JSON and truncated at a UTF-8 character boundary to at most 1,500 bytes, formatted as `{role}: {json_content}`, and joined in chronological order after `Summarize this conversation:\n`. The Engine sends that prompt in an `infer` round on the loop's model (the handle passed to `models.loop(model)`, or the chain's current model), so the summary round leaves the tool list out of its request.
 
-````lua
-local function trim(reason)
-  local first = 1
-  while messages[first] and messages[first].role == 'system' do
-    first = first + 1
-  end
-  local last = #messages
-  while last > first and messages[last].role ~= 'user' do
-    last = last - 1
-  end
-  if last == first then return compactors.fail(reason) end
-  messages:replace(first, last - 1)
-end
-messages:system('Answer briefly.')
-messages:user(string.rep('x', 100000))
-messages:assistant('noted')
-messages:user('What were the notes about?')
-models.loop(trim)
-return #messages .. '|' .. messages[2].content
-````
+### Steering compaction with `meta.compact`
 
-With the 4096-token window, the run result is:
+You steer what compaction keeps or drops by setting `compact` in a record's `meta` table when you add or replace the record:
 
-````text
-3|What were the notes about?
-````
+| `meta` value | How compaction treats the record |
+|---|---|
+| omitted, or `compact` absent / `json.null` | Summarized when it falls before the last two user turns |
+| `{ compact = "discard" }` | Dropped outright without summarization |
+| `{ compact = "pin" }` | Kept verbatim in order after the summary record and excluded from the summary prompt |
 
-The precheck refuses the four-record list, and `trim` removes the oversized notes and the reply after them, so the retried round sends the system record and the newest question, and the model's reply makes 3 records. The cut falls on a user record, so every tool-call batch stays whole: the records kept after it are whole tool rounds. When the range of older records is empty, `trim` hands the overflow to `compactors.fail`, which raises `context_exhausted`. A list you trim this way no longer starts with the records the last measured round sent, so its next request is counted by the full estimate (see [When the anchor applies](#when-the-anchor-applies)).
+An assistant record with `tool_calls` and the `tool` records that answer it form one atomic unit. Marking the assistant record (or all of its `tool` records) with `compact = "discard"` drops the whole batch together, and marking any record in the batch with `compact = "pin"` keeps the whole batch together, so compaction never splits a tool call from its results.
 
-### What a compactor may do
+When dropping `compact = "discard"` records leaves no summarizable records in the compaction window, the Engine applies the discard immediately and retries the round without running an `infer` round. When you want to strip `compact = "discard"` records between turns without waiting for an overflow or calling a model, call `messages:prune()`.
 
-A compactor is the function that handles a conversation that outgrows the model's context window. The loop calls it when a round overflows, and `models.compact` calls it on demand. It receives exactly one argument, the reason string, so `select('#', ...)` inside it reads 1: `precheck` or `provider` after an overflow (see [Overflow reasons](#overflow-reasons)), and the caller's own string under `models.compact`. A compactor can record the reason in an enclosing `local` for the code after the call to read, as `seen` does above.
-
-The compactor edits `messages` in place:
-
-- It reads the records as views, with `messages[i]`, `#messages`, `pairs`, and `ipairs`.
-- It rewrites history with `messages:replace(first, last, records...)`, which works only while a compactor runs (see [Editing a list with `replace`](#editing-a-list-with-replace)).
-- It may add records with the builders and `append`, and empty the list with `compactors.clear`.
-- It may call `models.infer` and `tools.call`, which suspend and resume inside the compaction like any other suspending call.
-
-A compactor runs as ordinary section Lua, so its `models.infer(prompt)` runs on the chain's current model. That holds when the compaction belongs to `models.loop(h, compactor)` too: the handle `h` sets the model of the loop's own rounds, and the compactor's `models.infer(prompt)` still runs on the chain's current model. To write the summary on the handle's model, call `models.infer(h, prompt)` inside the compactor, with `h` in scope. `models.compact` takes a compactor and a reason, and it runs the compactor outside any loop, so a compactor it runs reaches a model only through its own `models.infer` calls, which follow the same rule.
-
-`models.loop` and `models.compact` raise inside a compactor, because a compactor is running in the section entry (see [Argument errors](#argument-errors)). Whatever the compactor returns is ignored: what counts is the list it leaves.
-
-### The rules a compaction must pass
-
-When the compactor returns, the list it left is checked before anything else happens:
-
-- The structural rules always apply: each tool-call batch is answered right after it, call ids are unique, every tool record answers a pending call, system records lead, and a composed system block holds only text. These are the rules [Checking and composing before each request](#checking-and-composing-before-each-request) describes, and a broken one raises its message from [Cross-record errors](#cross-record-errors), such as `messages[2] tool call "call_1" has no tool result`. An empty list passes them.
-- After an overflow, the size rules apply too. The estimate (see [How the estimate counts tokens](#how-the-estimate-counts-tokens)) of the compacted list must be smaller than the estimate of the list the round overflowed with, and the retried round must pass the precheck. A list that did not shrink raises `context_exhausted` with the overflow's reason.
-
-Any failure restores the records first, so the list reads as it did before the compactor ran. After an overflow, a compaction that passes is kept, and the round retries once without counting against `max_tool_iterations`. A retry that overflows again, at the precheck or at the provider, restores the records from before the compaction and raises `context_exhausted` with the retry's reason, and a message the loop appended after the compaction stays after those records, so the restore keeps it. A retry that fails another way keeps the compacted records, so with this block in the `Send` section of `long-notes`:
-
-````lua
-messages:user(string.rep('x', 100000))
-local ok, err = pcall(models.loop, compactors.clear)
-return tostring(ok) .. '|' .. err.kind .. ':' .. tostring(err) .. '|' .. #messages
-````
-
-the run result is:
-
-````text
-false|lua:{file}:{line}: messages must not be empty. The Lua code failed at runtime. Fix the code at this location.|0
-````
-
-`compactors.clear` empties the list, which passes the rules, and the retried round fails on the empty list before any request is sent, leaving the list empty. The failure points at the `models.loop` line.
-
-### When a compaction fails
-
-When the compactor raises, the records are restored and its failure is raised from the call that ran it, `models.loop` or `models.compact`. Put this block in the `Send` section of `long-notes`:
-
-````lua
-messages:user(string.rep('x', 100000))
-local ok, err = pcall(models.loop, function(reason)
-  messages:replace(1, 1, { role = 'user', content = 'short' })
-  error('gave up', 0)
-end)
-return tostring(err) .. '|' .. #messages .. '|' .. #messages[1].content
-````
-
-````text
-gave up|1|100000
-````
-
-The compactor shortened the record and then raised, so the list is put back with its 100,000-character record, and `pcall` catches the compactor's own string. A tool's side effects are not undone: a `tools.call` the compactor made has already run, even though the records go back. A failed compaction leaves `messages` as it was, so a chat that wraps each loop in `pcall`, as the Workshop chat agent does, loses only that turn.
-
-### The `compactors` global
-
-A prompt's Lua reads the `compactors` global, a table of the shipped compactor policies holding two keys, `fail` and `clear`. It is an Engine global, installed alongside `messages`, so every section, the preamble included, runs with it already in place, and you use it, as in `compactors.fail`, without declaring it. `compactors.fail` is the default compactor for `models.loop`.
-
-### Choosing a compactor for a call
-
-The compactor for a call is the optional last argument of `models.loop`, with or without a model handle before it (see [How the loop runs](#how-the-loop-runs)):
-
-- Leaving the argument out selects `compactors.fail`, so `models.loop()` and `models.loop(compactors.fail)` behave the same, and the same holds with a handle: `models.loop(other)` and `models.loop(other, compactors.fail)` behave the same.
-- Passing `nil` selects the default just as leaving the argument out does.
-- Passing `compactors.fail` explicitly works in either form, as in `models.loop(compactors.fail)` or `models.loop(other, compactors.fail)`, and a normal round runs as usual.
-- Passing any Lua function makes it the compactor, used as given.
-
-The loop invokes the compactor only when an overflow happens. When a round's request cannot fit the model's context window, the loop calls the selected compactor with the overflow reason tag instead of handling a reply. The compactor also runs after a sent round comes back as a provider context overflow, so for a provider overflow it runs after exactly one request was sent and rejected.
-
-The default is the `fail` field of the `compactors` table the Engine installed, so `models.loop()` on an oversized list fails with a `context_exhausted` error whose reason is `precheck`, and assigning another table to the `compactors` global does not change the default. [Replacing the default compactor](#replacing-the-default-compactor) shows when the loop reads that field.
-
-An explicit compactor argument must be a function or `nil`. Any other value makes `models.loop` raise the `lua`-kind `compactor must be a function, got {type}` error before any request is sent, as [Argument errors](#argument-errors) shows. The default read from `compactors.fail` is not checked this way.
-
-### `compactors.fail`
-
-`compactors.fail(reason)` never compacts: it always raises a `context_exhausted` error value whose `reason` is the string it was given. As the loop's compactor it receives `precheck` or `provider`, so under it an overflowing round raises `context_exhausted` with that reason. It accepts any reason string, so you can also call it from your own Lua, as in `compactors.fail('precheck')`, or pass it to `models.compact` with a reason of your own.
-
-Whether a `models.loop` round overflows under it or your Lua calls `compactors.fail(reason)`, a `pcall` around that call catches the same kind of value: a `context_exhausted` error value with the field `reason` set to the reason and the message `{file}:{line}: The conversation no longer fits the model's context window and could not be shortened. Finish with what you have.`, the same for every reason. The caught value keeps its kind and reason, never flattened to plain text, so you tell reasons apart by `err.reason`. Under the loop the error surfaces at the `models.loop` call site, and from a direct call it surfaces at that call, and `{line}` is that call's line. Left uncaught, the two end the run alike, with the error code `context_exhausted` and the message `context exhausted: {detail} (at {file}:{line})`, where the detail is the reason in words for `precheck` and `provider` and the reason itself for any other string, so an uncaught `compactors.fail('the notes are too long')` names `context exhausted: the notes are too long`, as [When context exhaustion goes uncaught](#when-context-exhaustion-goes-uncaught) shows.
-
-When the provider rejects a sent request for exceeding its context, for example with status 400 and `This model's maximum context length is 4096 tokens.`, `compactors.fail` raises `context_exhausted` with the reason `provider`, instead of the request failing as an ordinary model failure.
-
-### `compactors.clear`
-
-`compactors.clear(reason)` removes every record from `messages` and leaves the Static Set attached. It works only inside a compactor, so `models.compact(compactors.clear, reason)` starts the conversation over without leaving the section. Put this block in the `Chat` section of `first-chat`:
-
-````lua
-messages:user('first topic')
-models.loop()
-models.compact(compactors.clear, 'new topic')
-messages:user('second topic')
-models.loop()
-return #messages .. '|' .. messages[1].content
-````
-
-````text
-2|second topic
-````
-
-The compaction empties the list, and the second loop sends only `second topic`. After `compactors.clear`, the next round fails with `messages must not be empty` unless records are added first, which is why `compactors.clear` passed straight to `models.loop` ends that loop with the error shown in [The rules a compaction must pass](#the-rules-a-compaction-must-pass). Called anywhere outside a compactor, it raises this `lua`-kind error and leaves the list unchanged:
-
-````text
-compactors.clear works only inside a compactor; empty messages with models.compact(compactors.clear, reason)
-````
+Setting `meta.compact` to any value other than `"pin"`, `"discard"`, or `json.null` is refused at the builder, `append`, or `replace` call with `messages[{index}] meta.compact must be "pin" or "discard"`.
 
 ### Compacting on demand with `models.compact`
 
-`models.compact(compactor, reason)` runs `compactor(reason)` once over `messages`, outside any loop, so you can rewrite history whenever the section needs to:
+`models.compact()` and `models.compact(model)` run the built-in compactor once over `messages` outside any loop:
 
 ````lua
-models.compact(function(reason) messages:replace(#messages, #messages) end, "drop the failed reply")
-models.compact(compactors.clear, "manual compaction")
+models.compact()
+models.compact(models.get('fast'))
 ````
 
-The first line removes the last record, and the second empties the list. `models.compact` snapshots the records, calls the compactor with the reason you pass, and checks the structural rules when the compactor returns (see [The rules a compaction must pass](#the-rules-a-compaction-must-pass)). The size rules belong to an overflow, so this check skips them. A raise or a broken rule restores the records and raises that failure, and a compaction that passes is kept. `models.compact` returns `nil`. Any model round or tool call during it comes from its compactor, which may call `models.infer` or `tools.call`, and the freeze of the tool list stays with the section entry's first loop round.
+`models.compact()` runs any summary `infer` round on the chain's current model, and `models.compact(model)` runs it on the given model handle. Both return `nil`. When nothing before the last two user turns can be discarded or summarized, `models.compact` leaves `messages` unchanged and returns `nil`.
 
-`models.compact` checks its arguments in a fixed order and raises the first failure as a `lua`-kind error before the compactor runs:
+`models.compact` checks its arguments in a fixed order and raises the first failure as a `lua`-kind error before any compaction runs:
 
-1. More than two arguments raise `models.compact takes (compactor, reason)`.
-2. A compactor that is not a function raises `compactor must be a function, got {type}`, so `models.compact(nil, 'why')` names `nil`.
-3. A reason that is not a string raises `reason must be a string, got {type}`, so `models.compact(compactors.clear)` names `nil`.
-4. A compaction started while a loop or a compactor is running in the section entry, such as from an adhoc tool's handler or from inside another compactor, raises `models.compact cannot start while a loop or a compactor is running in this section`.
+1. More than one argument raises `models.compact takes () or (model)`.
+2. A non-nil argument that is not a model handle raises `model must be a model handle, got {type}`.
+3. A call started while a loop or a compaction is already running in the section entry, such as from an adhoc tool's handler, raises `models.compact cannot start while a loop or a compaction is already running in this section`.
 
-A refused call leaves the list unchanged.
+### When a compaction fails
+
+After an overflow, compaction fails if nothing in the compaction window can be discarded or summarized (for example when there are fewer than three user turns and no discardable records, or when every record before the last two user turns is marked `compact = "pin"`), if the compacted list's token estimate is not smaller than the snapshot's, or if the retried round overflows again. In every case the Engine restores the snapshot from before the compaction (keeping any inbox messages that arrived during the retry) and raises `context_exhausted`. If the summary `infer` round itself fails with a model error or a stop, the Engine restores the snapshot and raises that failure.
 
 ### Reading a `context_exhausted` error
 
-`context_exhausted` is the error kind for a conversation that cannot fit the model's context window. When a round overflows and the compactor does not make the list fit, `models.loop` raises an error value whose `kind` is `context_exhausted`, and you catch it at the call site with `local ok, err = pcall(models.loop)`. That happens when the compactor is `compactors.fail`, when the compacted list did not shrink, and when the retried round overflows again. The caught value is an error value that holds its kind, so `err.kind .. ':' .. err.reason` works on it, and the `long-notes` block at the start of [The context precheck](#the-context-precheck), with `err.kind .. ': ' .. tostring(err.reason)`, gives `context_exhausted: precheck`.
+`context_exhausted` is the error kind for a conversation that cannot fit the model's context window. When a round overflows and compaction cannot make the list fit, `models.loop` raises an error value whose `kind` is `context_exhausted`, and you catch it at the call site with `local ok, err = pcall(models.loop)`.
 
-Every `context_exhausted` error holds its reason in a string `reason` field. After an overflow, the reason is the overflow reason that triggered it, the same tag the compactor received, so `err.reason` reads `precheck` or `provider`. When your own Lua calls `compactors.fail` with another reason, such as `manual`, `err.reason` reads that string.
-
-The message, which `tostring(err)` returns, is the same for every reason: the location of the call that raised it and the prose for a context that could not be shortened.
+Every `context_exhausted` error holds its reason in a string `reason` field, `precheck` or `provider`. The message, which `tostring(err)` returns, is the location of the call that raised it and the prose for a context that could not be shortened:
 
 ````text
 {file}:{line}: The conversation no longer fits the model's context window and could not be shortened. Finish with what you have.
 ````
 
-The caught message leaves the reason out, and you read it from `err.reason`. The run's message names it, when the error goes uncaught: it begins with `context exhausted: `, continues with the detail, the reason in words for the two overflow reasons and the reason itself for any other string, and ends with the location:
+Left uncaught, a `context_exhausted` error ends the run with the error code `context_exhausted` (see [Run error codes](16-limits-and-errors.md#run-error-codes)) and a message naming the overflow reason in words:
 
 ````text
 context exhausted: the request precheck overflowed the model's context window (at {file}:{line})
 context exhausted: the provider rejected the request as exceeding the model's context window (at {file}:{line})
-context exhausted: manual (at {file}:{line})
 ````
 
 The two overflow reasons render different run messages, so a run that fails this way tells a `precheck` exhaustion from a `provider` exhaustion by its text, while caught Lua reads `err.reason`.
 
 Context exhaustion is not limited to `models.loop`: when `models.infer` fails because the context window is exhausted, the caught error also has kind `context_exhausted` and a `reason` field, such as `provider` (see [Running a round with `models.infer`](10-models.md#running-a-round-with-modelsinfer)).
-
-### Writing your own compactor
-
-Any Lua function is accepted as a custom compactor for `models.loop`, with or without a model handle, or for `models.compact`. This one keeps the leading system block and the last two user turns, and summarizes everything between them into one user record, using `models.infer` to write the summary:
-
-````lua
-local function compact(reason)
-  local first = 1
-  while messages[first] and messages[first].role == "system" do
-    first = first + 1
-  end
-  local cut, turns = #messages + 1, 0
-  for i = #messages, first, -1 do
-    if messages[i].role == "user" then
-      turns = turns + 1
-      if turns == 2 then cut = i break end
-    end
-  end
-  if cut == first then return compactors.fail(reason) end
-  local lines = {}
-  for i = first, cut - 1 do
-    lines[#lines + 1] = messages[i].role .. ": " .. json.encode(messages[i].content)
-  end
-  local summary = models.infer("Summarize this conversation:\n" .. table.concat(lines, "\n"))
-  messages:replace(first, cut - 1, {
-    role = "user",
-    content = "Summary of the earlier conversation: " .. summary,
-    meta = { summary = true },
-  })
-end
-
-models.loop(compact)
-````
-
-Put it in a section after records have been added to `messages`. When a round overflows, `compact` works like this:
-
-1. It skips the leading system block, so `first` is the position of the first record after it.
-2. It walks back from the end to the second user record from the end and cuts there, so the last two user turns and everything after them stay whole. Cutting on a user record keeps each tool-call batch together with its results.
-3. With fewer than two user turns, `cut` stays one past the end, so it summarizes everything after the system block. When the cut falls right at `first`, the range to summarize is empty, and it hands the overflow to `compactors.fail`, which raises `context_exhausted`.
-4. It asks `models.infer` for a summary of the records it cuts, with each record's content encoded as JSON text. `models.infer(prompt)` runs on the chain's current model, leaves the tool list out of its request, and never reads `messages`, and it suspends and resumes inside the compaction like any other suspending call.
-5. It replaces the cut records with one user record holding the summary, marked with `meta = { summary = true }`, which your Lua can read later and the model never sees.
-
-The loop then checks that the estimate shrank and retries the round. In the run log, the summarizing `models.infer` logs the old turns once, as its prompt, and the retried round logs the compacted records once.
-
-### What a compactor's error becomes
-
-A compactor runs inside the loop under a protected call, so an error it raises goes to the loop's rules as a failed outcome instead of escaping on its own, and only its first returned or raised value goes back to the loop. An error raised inside the compactor, such as `error('compacted', 0)`, ends `models.loop` and propagates out of it to the caller, and the records are restored, so `#messages` reads what it did before the compactor ran.
-
-When the compactor raises, `models.loop` raises that failure after normalizing it into an error value, the same normalization a `pcall` capture applies:
-
-- An Engine failure, such as the `context_exhausted` error `compactors.fail` raises, arrives as the same error value `pcall` would give, with its `kind` and fields, such as `kind = "context_exhausted"` with `reason = "precheck"`.
-- A string or a table the compactor raises reaches the caller unchanged, as [Errors while a round runs](#errors-while-a-round-runs) describes. You can embed the reason tag in your own message, so `error('custom failure: ' .. reason, 0)` arrives as the bare string `custom failure: provider`. With `own = { reason = 'mine' }` and `error(own)` in the compactor, `err == own` is true and `getmetatable(err)` is `nil`.
-
-When the run is being canceled while the compactor runs, and the compactor raises, `models.loop` raises the compactor's failure raw, unchanged, without normalizing it.
-
-### Replacing the default compactor
-
-You can assign your own function to `compactors.fail`, and later `models.loop` calls with no explicit compactor use it as the default. With this block in the `Send` section of `long-notes`:
-
-````lua
-compactors.fail = function(reason) error('replaced: ' .. reason, 0) end
-messages:user(string.rep('x', 100000))
-local ok, err = pcall(models.loop)
-return err
-````
-
-the 4096-token window gives:
-
-````text
-replaced: precheck
-````
-
-Code that calls `compactors.fail` by name, such as the fallback in the summarizing compactor above, calls the replacement too, so a replacement must not call a compactor that calls `compactors.fail` back.
-
-The type of the default is never checked up front. Whatever `compactors.fail` holds is read when each loop call begins and called only when a round overflows, so when it holds a value that is not a function, `models.loop()` still runs ordinary rounds normally and fails only when a round overflows. At that point the call raises Lua's own call error as a plain string, not an error value with a `kind`, such as this one for a number:
-
-````text
-attempt to call a number value
-````
-
-### When context exhaustion goes uncaught
-
-Context exhaustion raises at the `models.loop` call site. Left uncaught, it fails the section, so code after the call never runs, and it ends the run with the error code `context_exhausted` (see [Run error codes](16-limits-and-errors.md#run-error-codes)) and a message of the form `context exhausted: {detail} (at {file}:{line})`, with the reason in that message and the line of the call that raised it. An uncaught `context_exhausted` error ends the block as that same `context_exhausted` error, with its fields, including `reason`, kept. A `context_exhausted` error value that escapes a block ends the run as a `context_exhausted` failure with the same `reason`, whether `models.loop` raised it, a direct `compactors.fail(reason)` call outside any loop raised it and went uncaught, or your Lua caught it with `pcall` and raised it again with `error(err)`. That holds for a reason of your own as well: a compactor that calls `compactors.fail('manual')` inside a loop, left uncaught, ends the run with `context_exhausted` and `manual` in its message.
-
-A compactor's own error takes a different path. An uncaught string raised by a compactor fails the section as an ordinary Lua runtime error holding the compactor's message, and the code after the call never runs. That error ends the run with the error code `lua_runtime`, with the compactor's error text in the message.
