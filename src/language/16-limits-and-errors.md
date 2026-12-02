@@ -925,7 +925,7 @@ The message is the task error's own text, followed by ` (at {file}:{line})`, so 
 
 A run fails with a model code when a model call fails at the transport, backend, or decode layer and the failure goes uncaught, and the message is the model call's own error text. Each completion error kind has the model code of the same name in snake_case, such as `overloaded` for an overloaded backend or `timeout` for a receive timeout, and an uncaught `empty_model_reply` error ends the run with `empty_reply`. [Model request limits and failures](#model-request-limits-and-failures) lists those messages. The Harness also ends a run with a model code before it prepares the run when it cannot fetch the Host's list of models, such as `transport` when the connection to the model backend fails, and the message then starts with `the model catalog could not be fetched`.
 
-A run fails with `context_exhausted` when a request overflows the model's context window, either on the check before sending or at the provider, and the selected [compactor](11-conversations.md#compactors-and-context-exhaustion) does not make it fit, or when a `compactors.fail(reason)` call goes uncaught, whether a compactor made it inside a loop with a reason of your own or your Lua made it directly outside any loop, with any reason. The message is `context exhausted: {detail}`, followed by ` (at {file}:{line})` when the failure is located, where the detail is the overflow reason in words for `precheck` and `provider`, and the reason itself otherwise.
+A run fails with `context_exhausted` when a request overflows the model's context window, either on the check before sending or at the provider, and [compaction](11-conversations.md#compaction-and-context-exhaustion) does not make it fit. The message is `context exhausted: {detail}`, followed by ` (at {file}:{line})` when the failure is located, where the detail is the overflow reason in words for `precheck` and `provider`.
 
 A run fails with `model_required` when a model round finds that the Host gave no model: an uncaught [missing-model error](10-models.md#infer-errors-and-the-missing-model-error) from [`models.infer`](10-models.md#running-a-round-with-modelsinfer) or [`models.loop`](11-conversations.md#how-the-loop-runs) fails the run with the message `model binding required for section {section}`, followed by ` (at {file}:{line})`, the line of the call. Prose by itself never requires a model; only an explicit `models.infer` of it does.
 
@@ -1292,7 +1292,7 @@ the model backend refused the request on content policy grounds (status 400)
 the request is larger than the model's context window (status {status})
 ````
 
-A `models.infer` call raises a `ContextOverflow` failure as kind `model_failure`, while a `models.loop` round hands it to the compactor instead (see [Compactors and context exhaustion](11-conversations.md#compactors-and-context-exhaustion)).
+A `models.infer` call raises a `ContextOverflow` failure as kind `model_failure`, while a `models.loop` round compacts the conversation instead (see [Compaction and context exhaustion](11-conversations.md#compaction-and-context-exhaustion)).
 
 When model access is turned off or not configured, every model round fails as `Unavailable` before any request goes to the network, and the failure is not retryable. A backend status 401 or 403 also fails the round as `Unavailable`, and it is not retryable. Their messages are:
 
@@ -1307,7 +1307,7 @@ Any other non-success backend status fails the round as `Rejected`, and it is no
 the model backend rejected the request (status {status})
 ````
 
-A backend status 400 whose body names no context limit, such as one that reports an unknown field, propagates out of `models.loop` as a rejection with the message `the model backend rejected the request (status 400)`, and no compactor runs.
+A backend status 400 whose body names no context limit, such as one that reports an unknown field, propagates out of `models.loop` as a rejection with the message `the model backend rejected the request (status 400)`, and no compaction runs.
 
 ### Errors inside a reply stream
 
@@ -1400,7 +1400,7 @@ Only model failures of completion error kind `RateLimited`, `Overloaded`, `Timeo
 
 ### Running again is up to the Host
 
-A failed run stays as it ended, and a failed model round is sent again in one case alone, inside `models.loop`. Each model request is sent once, and a failed round is reported as failed and ends the call with that failure, apart from two kinds of `models.loop` round (see [Errors while a round runs](11-conversations.md#errors-while-a-round-runs)). A round that fails as `ContextOverflow` goes to the compactor, and after a compaction that passes the loop sends the round again once. A round that comes back as an empty reply is reported as completed, and the loop then takes the clean exit or raises `empty_model_reply`. The run hands its failure back as a result value instead of crashing, so running again after a retryable failure is up to the Host, and a run that fails on a transient model call problem may succeed when run again.
+A failed run stays as it ended, and a failed model round is sent again in one case alone, inside `models.loop`. Each model request is sent once, and a failed round is reported as failed and ends the call with that failure, apart from two kinds of `models.loop` round (see [Errors while a round runs](11-conversations.md#errors-while-a-round-runs)). A round that fails as `ContextOverflow` triggers compaction, and after a compaction that passes the loop sends the round again once. A round that comes back as an empty reply is reported as completed, and the loop then takes the clean exit or raises `empty_model_reply`. The run hands its failure back as a result value instead of crashing, so running again after a retryable failure is up to the Host, and a run that fails on a transient model call problem may succeed when run again.
 
 ### Transient model failures in detail
 
@@ -1535,7 +1535,7 @@ On cancellation, the model reply in flight is dropped and never returns to Lua, 
 
 A running `models.loop` stays cancellable, because the loop runs as Lua inside the block and the instruction check keeps running while it does. A `models.loop` round cut short by a stop raises an error value of kind `canceled` and leaves the message list as it was, and a later `models.loop` call runs as usual.
 
-A tool call in flight during a cancel is not waited out: its answer is dropped and the run ends promptly with the canceled error, even when the tool itself would never finish, both for a `tools.call` from Lua and for a call the model makes in a loop. Canceling a run aborts an [adhoc tool](12-tools.md#adhoc-tools-with-toolsadhoc) handler even when it is stuck in an endless Lua loop such as `while true do end`, and the run ends promptly with the canceled error. Canceling a run while a compactor is stuck in an endless Lua loop also ends the run promptly with the canceled error.
+A tool call in flight during a cancel is not waited out: its answer is dropped and the run ends promptly with the canceled error, even when the tool itself would never finish, both for a `tools.call` from Lua and for a call the model makes in a loop. Canceling a run aborts an [adhoc tool](12-tools.md#adhoc-tools-with-toolsadhoc) handler even when it is stuck in an endless Lua loop such as `while true do end`, and the run ends promptly with the canceled error.
 
 A run canceled before a fanout (`tasks.fanout`) begins ends with the canceled error before any arm runs. Canceling a run while [fanout arms](14-fanout.md#what-an-arm-sees) are suspended on model calls ends the run with the canceled error.
 

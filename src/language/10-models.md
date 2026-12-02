@@ -918,7 +918,7 @@ strong|claude-sonnet-4-6|true
 
 `models.get('strong')` returns the `strong` role's handle (see [Getting handles with `models.get`](#getting-handles-with-modelsget)), and the block reads three of its fields to inspect the role without running a model round.
 
-A model handle is the value that `models.use`, `models.get`, and `models.current` all return. It is frozen Lua userdata whose read-only fields describe the role and model it stands for. Those fields are all it has. You run a model round on a handle by passing it to `models.infer(model, prompt)` (see [Running a round with `models.infer`](#running-a-round-with-modelsinfer)), and you start a conversation on it with `models.loop(model, compactor?)` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
+A model handle is the value that `models.use`, `models.get`, and `models.current` all return. It is frozen Lua userdata whose read-only fields describe the role and model it stands for. Those fields are all it has. You run a model round on a handle by passing it to `models.infer(model, prompt)` (see [Running a round with `models.infer`](#running-a-round-with-modelsinfer)), you start a conversation on it with `models.loop(model)`, and you compact `messages` on it with `models.compact(model)` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
 
 ### The nine handle fields
 
@@ -1087,7 +1087,7 @@ return models.infer(prose)
 
 `return models.infer(prose)` sends the section's prose, the rendered Markdown above the block (see [Pending prose and the `prose` global](03-blocks-and-prose.md#pending-prose-and-the-prose-global)), to the model in one round and makes the reply the section's result. In this one-section prompt, the run result is whatever the model replies. The call leaves the model out, so it runs on the chain's current model, which here is the `default` role's.
 
-Each `models.infer` call is one infer round: a model round on a fresh conversation whose only message is the prompt, sent as a single message with the `user` message role. The model receives that one message alone, with earlier rounds and the rest of the section left out. An infer round never reads or changes the section entry's `messages` list (see [Starting a conversation](11-conversations.md#starting-a-conversation)), leaves the tool list out of its request, and works inside a loop's tool handlers and compactors, where a loop cannot start.
+Each `models.infer` call is one infer round: a model round on a fresh conversation whose only message is the prompt, sent as a single message with the `user` message role. The model receives that one message alone, with earlier rounds and the rest of the section left out. An infer round never reads or changes the section entry's `messages` list (see [Starting a conversation](11-conversations.md#starting-a-conversation)), leaves the tool list out of its request, and works inside a loop's tool handlers, where a loop cannot start.
 
 ### Which model an infer round uses
 
@@ -1195,7 +1195,7 @@ So an extra argument after the prompt, such as an options table, gets the first 
 
 `models.infer` takes the prompt alone, or a model handle and the prompt, so sampling options for a round go on `models.use` (see [Sampling options on `models.use`](#sampling-options-on-modelsuse)). Any other argument raises `models.infer takes (prompt) or (model, prompt)` at the call site rather than being ignored.
 
-`models.loop` takes `(compactor?)` or `(model, compactor?)` and checks its arguments the same way, counting a trailing `nil` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
+`models.loop` and `models.compact` take `()` or `(model)` and check their arguments the same way, counting a trailing `nil` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
 
 ### Errors from the model backend
 
