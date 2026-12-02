@@ -1292,7 +1292,7 @@ the model backend refused the request on content policy grounds (status 400)
 the request is larger than the model's context window (status {status})
 ````
 
-A `models.infer` call raises a `ContextOverflow` failure as kind `model_failure`, while a `models.loop` round compacts the conversation instead (see [Compaction and context exhaustion](11-conversations.md#compaction-and-context-exhaustion)).
+A `models.infer` call that overflows the context window raises a `context_exhausted` error, while a `models.loop` round compacts the conversation instead (see [Compaction and context exhaustion](11-conversations.md#compaction-and-context-exhaustion)).
 
 When model access is turned off or not configured, every model round fails as `Unavailable` before any request goes to the network, and the failure is not retryable. A backend status 401 or 403 also fails the round as `Unavailable`, and it is not retryable. Their messages are:
 
