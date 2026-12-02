@@ -971,7 +971,7 @@ return #messages
 
 The loop leaves two records, and removing the terminal record shrinks the list back to the one user record. Because every earlier record stays in place, a list of a system record, a user record, and an assistant reply keeps its first 2 records when you drop the reply, so the next request starts with the same 2 messages as the 3-message request before it.
 
-`messages:prune()` removes every record marked `meta = { compact = "discard" }`, and any assistant tool-call batch whose assistant record or all of whose tool results carry that mark, in one synchronous call without invoking a model, and returns `messages`. `messages:clear()` removes every record from `messages`, keeps the frozen tool sets and the last send record intact, and returns `messages`.
+`messages:prune()` removes every non-tool record marked `meta = { compact = "discard" }`, and any assistant tool-call batch where no member is marked `meta = { compact = "pin" }` and either the assistant record or all of its `tool` result records carry `meta = { compact = "discard" }` (a batch where only some tool results carry `discard`, or where any member carries `pin`, is kept whole so tool calls stay paired with their results), in one synchronous call without invoking a model, and returns `messages`. `messages:clear()` removes every record from `messages`, keeps the frozen tool sets and the last send record intact, and returns `messages`.
 
 ### Inserting records with `replace`
 
@@ -1307,7 +1307,7 @@ return #messages
 4
 ````
 
-`models.loop()` runs its round on the chain's current model, `models.loop(other)` runs its round on `strong`, and each call adds one terminal record to the same list. `models.loop` also works as a function value: `pcall(models.loop, compactor)` passes the compactor, and `pcall(models.loop, other, compactor)` passes a handle first and the compactor second.
+`models.loop()` runs its round on the chain's current model, `models.loop(other)` runs its round on `strong`, and each call adds one terminal record to the same list. `models.loop` also works as a function value: `pcall(models.loop)` runs on the chain's current model, and `pcall(models.loop, other)` passes a model handle.
 
 ### The round counter and what each round reports
 
@@ -2170,7 +2170,7 @@ You steer what compaction keeps or drops by setting `compact` in a record's `met
 | `{ compact = "discard" }` | Dropped outright without summarization |
 | `{ compact = "pin" }` | Kept verbatim in order after the summary record and excluded from the summary prompt |
 
-An assistant record with `tool_calls` and the `tool` records that answer it form one atomic unit. Marking the assistant record (or all of its `tool` records) with `compact = "discard"` drops the whole batch together, and marking any record in the batch with `compact = "pin"` keeps the whole batch together, so compaction never splits a tool call from its results.
+An assistant record with `tool_calls` and the `tool` records that answer it form one atomic unit. Marking any record in the batch with `compact = "pin"` keeps the whole batch together. When no record in the batch is marked `compact = "pin"`, marking the assistant record (or all of its `tool` records) with `compact = "discard"` drops the whole batch together, while marking only some of its `tool` records leaves the batch intact so compaction never splits a tool call from its results.
 
 When dropping `compact = "discard"` records leaves no summarizable records in the compaction window, the Engine applies the discard immediately and retries the round without running an `infer` round. When you want to strip `compact = "discard"` records between turns without waiting for an overflow or calling a model, call `messages:prune()`.
 
