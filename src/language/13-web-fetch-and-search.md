@@ -157,7 +157,7 @@ A `web/fetch` call names the page to retrieve in its `url` argument, which is a 
 
 A successful fetch result is a provenance header, one blank line, and then the content. The provenance header is exactly three lines in fixed order, inside the untrusted envelope:
 
-- `url:` names the final URL, after any redirects (see [Following redirects](#following-redirects)).
+- `url:` names the cleaned final URL after any redirects, with any `#fragment`, default `http:80` or `https:443` port, and tracking query parameters stripped and an empty root path normalized to `/` (see [What fetch messages show](#what-fetch-messages-show) and [Following redirects](#following-redirects)).
 - `truncated:` reads `true` when the text was cut short and `false` when it is whole (see [Size caps, truncation, and time limits](#size-caps-truncation-and-time-limits)).
 - `extraction:` gives the extraction label.
 
@@ -267,7 +267,7 @@ A call passes one JSON argument object whose `query` names what to search for. `
 Every `web/search` call goes where the Host's `runvil/web-search` resource entry directs it when the call starts. Version 1 of `runvil/web-search` supports two backends, and the web Plugin runs both through one shared search client whose HTTP connection pools and slot-reservation rate limiter are shared across concurrent calls and runs:
 
 - A Runvil Gateway (`provider` omitted or `"gateway"`, with `url` and optional `api_key`), where `web/search` posts the validated request as JSON to the Gateway's `/v1/tools/web_search` route, sending `Authorization: Bearer <api_key>` when `api_key` is non-empty and omitting `Authorization` when `api_key` is absent, `null`, or empty so a loopback Gateway admits the caller. The Gateway custodies the search vendor's key centrally and returns cleaned results, which is how Workshop routes searches through the Gateway it holds when a call starts. Gateway searches run unpaced by default unless the entry sets `max_rps`.
-- Direct Brave Search (`provider: "brave"`, with `api_key` and optional `base_url` defaulting to `https://api.search.brave.com/res/v1`), used when a standalone Host such as `runvil-agent` holds a Brave Search key of its own. `web/search` sends `GET {base_url}/web/search` with `api_key` in `X-Subscription-Token`, paced by the shared rate limiter at 1 request per second by default unless the entry sets `max_rps`. To fill up to `count` diverse results (defaulting to 10 when `count` is omitted), the client requests `min(count * 3, 20)` results from Brave (`3x` overfetch, capped at Brave's 20-result maximum) with `extra_snippets=true`, strips HTML tags and decodes HTML character references, strips tracking query parameters (`utm_*`, `fbclid`, `gclid`, `mc_cid`, and `mc_eid`) from result URLs, filters hosts against `include_domains` and `exclude_domains`, and keeps at most 2 results per host.
+- Direct Brave Search (`provider: "brave"`, with `api_key` and optional `base_url` defaulting to `https://api.search.brave.com/res/v1`), used when a standalone Host such as `runvil-agent` holds a Brave Search key of its own. `web/search` sends `GET {base_url}/web/search` with `api_key` in `X-Subscription-Token`, paced by the shared rate limiter at 1 request per second by default unless the entry sets `max_rps`. To fill up to `count` diverse results (defaulting to 10 when `count` is omitted), the client requests `min(count * 3, 20)` results from Brave (`3x` overfetch, capped at Brave's 20-result maximum) with `extra_snippets=true`, strips HTML tags and decodes HTML character references, canonicalizes each result URL (stripping any `#fragment`, default `http:80` or `https:443` port, case-insensitive `utm_*` parameters, and the 17 tracking parameters `fbclid`, `gclid`, `srsltid`, `msclkid`, `yclid`, `igshid`, `igsh`, `gbraid`, `wbraid`, `twclid`, `ttclid`, `li_fat_id`, `_hsenc`, `_hsmi`, `mkt_tok`, `mc_cid`, and `mc_eid`, omitting `?` when every query parameter is removed, and normalizing an empty `http` or `https` root path to `/`), filters hosts against `include_domains` and `exclude_domains`, deduplicates identical canonical URLs before counting per-host diversity, and keeps at most 2 results per host group after stripping a leading `www.` (so `example.com` and `www.example.com` share one 2-result cap).
 
 Credentials stay inside the Host's resource entry and the outbound authentication header (`Authorization` on Gateway requests, following up to 10 redirects and dropping the header off-origin; `X-Subscription-Token` on direct Brave requests, following up to 5 safe `http` or `https` redirects and stripping the header across any origin change). Any literal, JSON-escaped, percent-encoded, or truncated-tail copy of `api_key` in a non-2xx upstream error body is replaced with `<redacted>` before an error message is built, and resource-parse failures omit the entry's URL and key. Unlike `web/fetch`, which connects directly, the search client honors system and environment proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and Windows and macOS system proxy settings) read when the Plugin loads.
 
@@ -287,7 +287,7 @@ Each row of `results` has `title`, a non-empty `url`, and `description` first, i
 - `site_name`, the site's display name or a hostname derived from the result's url, such as `"rust-lang.org"` or `"www.rust-lang.org"`
 - `extra_snippets`, an array of extra text snippets reported for that result, such as `["Fast.","Safe."]`
 
-A row includes `age`, `site_name`, and `extra_snippets` only when they are present and non-empty, so an absent age or site name and an empty snippet list are left out of the row. On direct Brave Search, cleaned text fields are capped at 512 characters for `title`, 4,096 for `description`, 64 for `age`, 2,048 for `url`, and up to 8 `extra_snippets` of at most 1,024 characters each, with `site_name` taken from Brave's cleaned profile name or else the result URL's lowercase hostname with any leading `www.` stripped. Here is a search for `rust` whose first result has all six fields and whose second has only the three that are always present:
+A row includes `age`, `site_name`, and `extra_snippets` only when they are present and non-empty, so an absent age or site name and an empty snippet list are left out of the row. On direct Brave Search, cleaned text fields are capped at 512 characters for `title`, 2,048 for `description`, 64 for `age`, 2,048 for `url`, and at most 3 `extra_snippets` of up to 600 characters each (dropping any snippet that cleans to empty), with `site_name` taken from Brave's cleaned profile name or else the result URL's lowercase hostname with a leading `www.` stripped. Here is a search for `rust` whose first result has all six fields and whose second has only the three that are always present:
 
 ````text
 {"query":"rust","results":[{"title":"Rust","url":"https://www.rust-lang.org/","description":"A language.","age":"2 days ago","site_name":"www.rust-lang.org","extra_snippets":["Fast.","Safe."]},{"title":"","url":"https://e.com","description":""}]}
@@ -324,7 +324,7 @@ The `query` argument holds the search text. An optional scalar argument the call
 
 ### Limiting results with `count`
 
-The optional `count` argument is a whole number from 1 to 20 that sets the maximum number of results, such as `"count": 5`, and a value outside that range is refused. When `count` is omitted, a Gateway search leaves it out of the JSON request so the Gateway's own default applies, and a direct Brave search defaults to 10 results, requesting `min(count * 3, 20)` from Brave before domain filtering and the 2-per-host cap.
+The optional `count` argument is a whole number from 1 to 20 that sets the maximum number of results, such as `"count": 5`, and a value outside that range is refused. When `count` is omitted, a Gateway search leaves it out of the JSON request so the Gateway's own default applies, and a direct Brave search defaults to 10 results, requesting `min(count * 3, 20)` from Brave before domain filtering, canonical-URL deduplication, and the 2-per-host cap (grouping hosts after stripping a leading `www.`).
 
 ### Recent results with `freshness`
 
@@ -497,7 +497,7 @@ Every fetch message leaves out the underlying transport, resolver, or URL-parser
 
 Messages built from a named failure, meaning an HTTP status, a content type, a charset, the size cap, a body read, a time limit, or a refused redirect, show the URL with only its scheme, host, port, and path. A query string, credentials, and a fragment are stripped from the URL, so `https://user:pass@host.example:8443/a/b?x=secret#frag` shows as `https://host.example:8443/a/b`. A secret in a fetched URL's query string, such as `?token=...`, never appears in a named-failure message the model sees, while the host and path remain for diagnosis.
 
-Because fetch drops a `#fragment` from the `url` argument before the request (see [Query strings and fragments](#query-strings-and-fragments)), the fragment never reaches the catch-all network error message, and named-failure messages drop any fragment too. The catch-all message shows the URL as requested and the provenance header's `url:` line shows the final URL, and both keep the query string.
+Because fetch drops a `#fragment` from the `url` argument before the request (see [Query strings and fragments](#query-strings-and-fragments)), the fragment never reaches the catch-all network error message, and named-failure messages drop any fragment too. The catch-all message shows the URL as requested (with `#fragment` dropped and the query string kept), while the provenance header's `url:` line cleans the final URL after redirects: it strips any `#fragment` (including one added by a redirect), strips default `http:80` and `https:443` ports, normalizes an empty `http` or `https` root path to `/`, and case-insensitively strips `utm_*` and the 17 tracking query parameters (`fbclid`, `gclid`, `srsltid`, `msclkid`, `yclid`, `igshid`, `igsh`, `gbraid`, `wbraid`, `twclid`, `ttclid`, `li_fat_id`, `_hsenc`, `_hsmi`, `mkt_tok`, `mc_cid`, and `mc_eid`), omitting `?` when every query parameter is removed and keeping all other query parameters.
 
 ### Search failures
 
@@ -1083,7 +1083,7 @@ Because the checks run in a fixed order, a URL that breaks several rules reports
 
 ### Query strings and fragments
 
-`web/fetch` sends a URL's query string unchanged, and it drops a `#fragment` before the request, since a fragment never goes to the server. For the admitted URL `https://example.com/path?q=1#frag`, the query `q=1` goes out unchanged, the `#frag` part is dropped, and the request goes to `https://example.com/path?q=1`.
+`web/fetch` sends a URL's query string unchanged, and it drops a `#fragment` before the request, since a fragment never goes to the server. For the admitted URL `https://example.com/path?q=1#frag`, the query `q=1` goes out unchanged, the `#frag` part is dropped, and the request goes to `https://example.com/path?q=1`. On a successful response, the provenance header's `url:` line cleans the final URL by stripping any redirect `#fragment`, default `http:80` or `https:443` port, and `utm_*` plus the 17 tracking parameters listed in [What fetch messages show](#what-fetch-messages-show), while keeping other query parameters such as `q=1`.
 
 ## Blocked addresses
 
@@ -1215,7 +1215,7 @@ return tools.call('web/fetch', { url = 'https://example.com/' })
 ```
 ````
 
-When `https://example.com/` answers with a redirect to `https://example.com/next`, the fetch follows the hop on its own and returns the response from `https://example.com/next`, which receives exactly one request. The status check, the messages about the received response, and the `url:` line of the provenance header all use that final URL.
+When `https://example.com/` answers with a redirect to `https://example.com/next`, the fetch follows the hop on its own and returns the response from `https://example.com/next`, which receives exactly one request. The status check, the messages about the received response, and the cleaned `url:` line of the provenance header all use that final URL.
 
 `web/fetch` follows HTTP redirects automatically, but it checks every hop again before following it. A refused hop comes back as soft text the model can act on, not as a failed call. This `Fetch` section replaces the one in `fetch-page`:
 
@@ -1404,18 +1404,20 @@ Neither message quotes the entry, its endpoint URL, or its `api_key`.
 
 ### When the search request fails
 
-Once argument and resource checks pass, the search waits for its rate-limit slot when pacing applies (1 request per second by default on direct Brave, or `max_rps` when configured) and then runs the HTTP exchange under a fixed 30-second deadline that a prompt cannot change. That deadline covers sending the request, following any redirects, and reading the reply body, so a stalled Gateway or Brave endpoint fails the call instead of hanging the run. The failures are:
+Once argument and resource checks pass, the search waits for any active retry cooldown and its rate-limit slot when pacing applies (1 request per second by default on direct Brave, or `max_rps` when configured) and then runs the HTTP exchange under a fixed 30-second deadline that a prompt cannot change. That deadline covers sending the request, following any redirects, retrying transient `429`, `502`, `503`, and `504` statuses, and reading the reply body, so a stalled Gateway or Brave endpoint fails the call instead of hanging the run.
+
+Within that 30-second deadline, the search client retries transient HTTP `429`, `502`, `503`, and `504` responses up to 2 times (at most 3 attempts in total) when the retry sleep is at most 10 seconds and fits inside the remaining deadline budget. Retry delays read `retry-after-ms`, numeric `Retry-After`, structured JSON retry hints in the first 64 KiB of the error body (`error.details[*].retryDelay` and `"retry in ..."` or `"try again in ..."` in `error.message`), and zeroed rate-limit reset headers (`x-ratelimit-reset-tokens`, `x-ratelimit-reset-requests`, or the per-second first segment of `x-ratelimit-reset` when the paired remaining header is `0`), padding a server hint of at most 10 seconds by 100 to 249 ms (capped at 10 seconds), failing immediately when a hint exceeds 10 seconds, and backing off at 1 second then 2 seconds (plus up to 249 ms of jitter) when unhinted. Status `429` skips retries and fails immediately when Brave's `X-RateLimit-Remaining` header reports `0` in its second (monthly) segment or when the 429 response classifies as `quota_exhausted` (see [Failures from a backend status](16-limits-and-errors.md#failures-from-a-backend-status)). On a retried `429` or `503`, the client advances its shared cooldown and rate-limit slot past the sleep (plus one pacing interval when paced), so concurrent searches on the same Host wait behind the cooldown instead of hitting the backend early. The failures are:
 
 | What happened | Tool error kind | Message |
 |---|---|---|
-| The 30-second deadline passed while sending the request, following redirects, or reading the response body | `Transport` | `web_search: request timed out` |
+| The 30-second deadline passed while sending the request, following redirects, retrying, or reading the response body | `Transport` | `web_search: request timed out` |
 | Connecting or sending the request failed for a reason other than a timeout | `Transport` | `web_search: request failed` |
 | Reading a successful response's body failed for a reason other than a timeout | `Transport` | `web_search: reading response failed` |
 | A direct Brave `base_url` is not a valid `http` or `https` URL with a host | `Transport` | `web_search: invalid Brave base URL` |
 | A direct Brave redirect targeted a scheme other than `http` or `https` (or lacked a host) | `Transport` | `web_search: redirect targeted a disallowed URL scheme` |
 | A direct Brave request exceeded 5 redirects | `Transport` | `web_search: too many redirects` |
 | A direct Brave redirect omitted `Location` or gave an invalid `Location` URL | `Backend` | `web_search: redirect omitted Location header` or `web_search: redirect Location was not a valid URL` |
-| The Gateway or Brave answered with a status outside the 2xx range | `Backend` | `web_search: backend returned {code}: {body}` |
+| The Gateway or Brave answered with a status outside the 2xx range (after any eligible retries) | `Backend` | `web_search: backend returned {code}: {body}` |
 | The Gateway or Brave answered with an error status and its error body could not be read | `Backend` | `web_search: backend returned {code}, and its error body could not be read` |
 | A successful response exceeded the backend size cap (256 KiB / 262,144 bytes from a Gateway, or 8 MiB / 8,388,608 bytes from direct Brave) | `Backend` | `web_search: response body exceeded 262144 bytes` or `web_search: response body exceeded 8388608 bytes` |
 | A successful response was not valid UTF-8 | `Backend` | `web_search: response body was not valid UTF-8` |
