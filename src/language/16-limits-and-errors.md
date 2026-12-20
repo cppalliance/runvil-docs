@@ -1223,8 +1223,8 @@ Each completion error kind has one cause and a fixed answer to whether it is ret
 | `Transport` | a failed connection, a broken stream, or an error reply whose body cannot be read | yes |
 | `Timeout` | the headers or the next chunk miss the receive timeout | yes |
 | `MalformedResponse` | a reply that cannot be understood, an oversized one included | yes |
-| `RateLimited` | backend status 429 | yes |
-| `QuotaExhausted` | status 429 whose body names a quota, billing, or credit | no |
+| `RateLimited` | status 429 for a transient rate limit (including `"quota"` messages with a short retry hint or a per-minute or per-second bucket unless a hard quota marker is present) | yes |
+| `QuotaExhausted` | status 429 for a spent or hard-zero quota, daily or monthly cap, or billing or credit limit | no |
 | `Overloaded` | status 503 or 529, or a 5xx whose body names `overloaded` | yes |
 | `ServerError` | any other 5xx status | yes |
 | `Refused` | status 400 whose body names a content policy term and no context limit | no |
@@ -1274,7 +1274,7 @@ The first is a successful reply over the cap, the second an error reply over the
 
 ### Failures from a backend status
 
-A backend status 429 fails the round as `RateLimited`, and it is retryable. A 429 whose body names a quota, billing, or credit fails as `QuotaExhausted` instead, and it is not retryable. Their messages are:
+A backend status 429 is classified across three ordered tiers into `RateLimited` (retryable) or `QuotaExhausted` (not retryable). First, hard or long-horizon quota markers always classify as `QuotaExhausted`, even alongside a retry hint or `Retry-After` header: `insufficient_quota`, a hard-zero limit (`limit: 0` or `"quotaValue": "0"`), daily or monthly caps (`perday`, `per_day`, `per day`, `daily quota`, `permonth`, `per_month`, or `monthly quota`), and exhausted credit or billing limits (`credit balance`, `out of credit`, or `billing hard limit`). Second, transient rate-limit signals classify as `RateLimited` even when the provider calls the bucket a `quota` or mentions `billing`, as long as any body retry hint (`retryDelay`, `retry in ...`, or `try again in ...`) stays within 300 seconds: a `Retry-After` or `retry-after-ms` header of at most 300 seconds, or a body marker for a retry wait or short-window rate bucket (`retrydelay`, `please retry in `, `try again in `, `perminute`, `per_minute`, `per minute`, `tokens per min`, `requests per min`, `persecond`, `per_second`, `per second`, `per100seconds`, `rate_limit_exceeded`, or `rate_limit_error`). Third, any remaining 429 whose body mentions `quota`, `billing`, or `credit` (including one whose retry hint exceeds 300 seconds) fails as `QuotaExhausted`, and every other 429 fails as `RateLimited`. Their messages are:
 
 ````text
 the model backend is limiting the request rate (status 429)
@@ -1405,7 +1405,7 @@ Only model failures of completion error kind `RateLimited`, `Overloaded`, `Timeo
 
 ### Running again is up to the Host
 
-A failed run stays as it ended, and a failed model round is sent again in one case alone, inside `models.loop`. Each model request is sent once, and a failed round is reported as failed and ends the call with that failure, apart from two kinds of `models.loop` round (see [Errors while a round runs](11-conversations.md#errors-while-a-round-runs)). A round that fails as `ContextOverflow` triggers compaction, and after a compaction that passes the loop sends the round again once. A round that comes back as an empty reply is reported as completed, and the loop then takes the clean exit or raises `empty_model_reply`. The run hands its failure back as a result value instead of crashing, so running again after a retryable failure is up to the Host, and a run that fails on a transient model call problem may succeed when run again.
+A failed run stays as it ended, and the Engine sends a failed model round again in one case alone, inside `models.loop`. Although the model HTTP client retries eligible pre-stream rate-limit, overload, `502`, and `504` statuses up to 3 times (when any server-hinted wait is at most 65 seconds) before reporting a failed round, the Engine itself issues each model round once, and a round that still fails is reported as failed and ends the call with that failure, apart from two kinds of `models.loop` round (see [Errors while a round runs](11-conversations.md#errors-while-a-round-runs)). A round that fails as `ContextOverflow` triggers compaction, and after a compaction that passes the loop sends the round again once. A round that comes back as an empty reply is reported as completed, and the loop then takes the clean exit or raises `empty_model_reply`. The run hands its failure back as a result value instead of crashing, so running again after a retryable failure is up to the Host, and a run that fails on a transient model call problem may succeed when run again.
 
 ### Transient model failures in detail
 
@@ -1413,7 +1413,7 @@ Connection failures and receive timeouts, an error reply whose body cannot be re
 
 A malformed or oversized model reply counts as transient: it fails as kind `MalformedResponse` and is retryable, and an oversized body fails with the detail `response body of {len} bytes exceeds the {cap}-byte limit`. A reply stream that ends before its `[DONE]` sentinel is cut off, so it fails as a malformed reply (kind `MalformedResponse`) with the detail `completion stream ended without the [DONE] sentinel`, and it counts as transient.
 
-A rate limit, meaning a backend status 429 whose body does not name a spent quota, and an overloaded backend, status 503 or 529, count as transient. So a 429 with the body `slow down` is retryable, while a 429 whose body names a quota, such as `insufficient_quota`, fails as `QuotaExhausted` and is not retryable.
+A rate limit, meaning a backend status 429 that classifies as `RateLimited` rather than `QuotaExhausted` (see [Failures from a backend status](#failures-from-a-backend-status)), and an overloaded backend, status 503 or 529, count as transient. So a 429 with the body `slow down`, or a per-minute or short-retry 429 that calls its rate bucket a `quota` unless a hard quota marker is present, is retryable as `RateLimited`, while a 429 for a spent or hard-zero quota, such as `insufficient_quota`, `limit: 0`, or a daily or monthly cap, fails as `QuotaExhausted` and is not retryable.
 
 Model backend statuses from 500 through 599 count as transient: 503, 529, and any 5xx whose body contains `overloaded` fail as `Overloaded`, and every other 5xx fails as `ServerError`.
 
