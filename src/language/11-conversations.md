@@ -1151,7 +1151,7 @@ When the model asks for tools instead, the loop runs them and sends another roun
 
 When the model gives a non-empty text reply with no tool calls, the loop sends one request and appends `{ role = "assistant", content = reply }`, a plain assistant record, as the one terminal record. The terminal record comes after the records of every tool round, and its `content` holds the model's reply text verbatim, so the loop's final reply is always `messages[#messages].content`. Every record the loop adds has plain text `content` and leaves `meta` out.
 
-A round like this ends `models.loop` normally and hands control back to the block, which goes on with its next statement. `models.loop` returns `nil` when the loop ends normally, with or without a model handle, so you read the model's final reply and the rest of the outcome from the list the loop has updated. It returns exactly one value:
+A round like this ends `models.loop` normally and hands control back to the block, which goes on with its next statement. A tool round can also end `models.loop` normally when an adhoc tool handler in that turn calls [`models.stop()`](#ending-a-loop-early-with-modelsstop), in which case the loop commits the assistant tool-call record and all tool results and returns `nil` immediately, with `messages[#messages]` holding the last `tool` record. `models.loop` returns `nil` whenever the loop ends normally, with or without a model handle, so you read the model's final reply or the committed tool records from the list the loop has updated. It returns exactly one value:
 
 ````lua
 messages:user('hello')
@@ -1185,7 +1185,7 @@ A message can reach a chain while its `models.loop` runs: the operator's message
 - A message already queued when a round would go out is appended first, so the request holds it. The loop appends every queued message, oldest first, each as its own `user` record.
 - A message that arrives while the round's model request waits for its answer, the reply still streaming included, withdraws that request. The loop appends the message and sends the request again. Any reply to the withdrawn request is discarded before it reaches `messages`, the loop keeps running without raising, and the [round cap](#tool-rounds-and-the-round-cap) and the [round counter](#the-round-counter-and-what-each-round-reports) both skip the withdrawn request.
 - A message that arrives while the round's tool calls run, or while its tools render, waits in the inbox. Every call finishes and records its real result, and the loop appends the message before its next request.
-- After the final reply, the loop reads the inbox once more. A message it finds there is appended after the reply and starts another round, which counts toward the round cap. When the final reply came in the last round the cap allows, the loop skips that read and returns, and a message that arrives then waits for the chain's next reader: `tasks.receive()`, `tasks.reply`, or the next `models.loop`.
+- After the final reply, the loop reads the inbox once more. A message it finds there is appended after the reply and starts another round, which counts toward the round cap. When the final reply came in the last round the cap allows, or when an adhoc tool handler ended the loop with [`models.stop()`](#ending-a-loop-early-with-modelsstop), the loop skips that read and returns, and a message that arrives then waits for the chain's next reader: `tasks.receive()`, `tasks.reply`, or the next `models.loop`.
 
 Each message the loop appends starts with a line that says it arrived while the model was working, then a blank line, then the text as sent. On the main chain, the record for `shorter please` holds:
 
@@ -1218,7 +1218,7 @@ Each round that returns an answer ends in exactly one of four outcomes the loop 
 3. A non-empty text reply, which the loop appends as the terminal record before it returns.
 4. The clean exit: an empty reply that finishes with `stop` after at least one answered tool call (see [Empty replies and finish reasons](#empty-replies-and-finish-reasons)).
 
-Any other answer raises an `empty_model_reply` error. `models.loop` stops at the round cap (see [Setting the round cap](#setting-the-round-cap)). After a text reply or the clean exit, the loop reads its chain's inbox once more before it returns, unless its round cap is spent, and a message it finds there starts another round (see [Messages that arrive while the loop runs](#messages-that-arrive-while-the-loop-runs)).
+Any other answer raises an `empty_model_reply` error. `models.loop` stops at the round cap (see [Setting the round cap](#setting-the-round-cap)), or earlier when an adhoc tool handler calls [`models.stop()`](#ending-a-loop-early-with-modelsstop) in a tool turn with no invalid-argument sibling failures, which commits the full `assistant` and `tool` batch and returns `nil` immediately without another model round or an inbox read. After a text reply or the clean exit, the loop reads its chain's inbox once more before it returns, unless its round cap is spent, and a message it finds there starts another round (see [Messages that arrive while the loop runs](#messages-that-arrive-while-the-loop-runs)).
 
 While the run is being canceled, an error that an adhoc tool handler raises is raised again at once, unchanged, so the cancellation ends the conversation. A handler that returns normally during the cancellation still has its result reported.
 
@@ -1393,7 +1393,7 @@ A loop runs to its end before another can start in the same section. A loop star
 a loop or a compaction is already running in this section; ask a side question with models.infer(prompt)
 ````
 
-`models.infer` and `tools.call` stay allowed inside handlers, so a handler that needs a model's answer asks with `models.infer` instead. In this block, the model calls an adhoc tool whose handler tries to start a loop:
+`models.infer`, `models.stop`, and `tools.call` stay allowed inside handlers, so a handler that needs a model's answer asks with `models.infer`, and one that wants to end the loop after the current tool batch commits calls `models.stop()` (see [Ending a loop early with `models.stop`](#ending-a-loop-early-with-modelsstop)). In this block, the model calls an adhoc tool whose handler tries to start a loop:
 
 ````lua
 tools.offer(tools.adhoc({ name = 'nested', description = 'Starts another loop' }, function()
@@ -1427,7 +1427,7 @@ Any failure while the loop prepares a round is raised at the `models.loop` call,
 
 An error from a model request or a tool call inside the loop reaches you as the Engine's own error value, with its kind, fields, and prose unchanged and the line it points at in front of its message. When the model request itself fails, the loop raises that request's error the same way, pointing at the `models.loop` line. A request failure other than a context-window rejection or an empty reply, such as a backend or transport error, skips compaction and is raised as the `models.loop` call's error.
 
-A failure that the loop's rules decide to raise, such as `tool_loop_exhausted` or `empty_model_reply`, reaches your block as an error value whose message starts with the `models.loop` line, as `{file}:{line}: `. A string or table that your own adhoc tool handler raises with `error` reaches the `models.loop` caller unchanged: a string stays that string, and a table is the very same table, with no metatable added.
+A failure that the loop's rules decide to raise, such as `tool_loop_exhausted`, `empty_model_reply`, or a `tool` error (`code = "tool_invalid_arguments"`) when a tool exceeds the consecutive invalid-argument retry cap (see [Invalid-argument retries and the retry cap](#invalid-argument-retries-and-the-retry-cap)), reaches your block as an error value whose message starts with the `models.loop` line, as `{file}:{line}: `. A string or table that your own adhoc tool handler raises with `error` reaches the `models.loop` caller unchanged: a string stays that string, and a table is the very same table, with no metatable added.
 
 A round refused for context overflow does not add records to the list, and records from rounds that have already completed stay in the list. A failed compaction puts back the records it started from (see [When a compaction fails](#when-a-compaction-fails)).
 
@@ -1464,14 +1464,14 @@ The prompt declares the `web` Pack (see [The Engine, the Harness, and the Host](
 user,assistant,tool,assistant
 ````
 
-When tools are in scope for the section entry, a round can end with the model asking for tools instead of replying, and such a round is a tool round. When the model asks for tools, `models.loop` runs each requested tool, appends the calls and their results to the message list, and sends the list to the model again, ending when the model replies with text or with the [clean exit](#the-clean-exit), unless the loop then finds a message in its inbox. So the loop sends every round and runs every requested tool for you. Here the loop makes two rounds:
+When tools are in scope for the section entry, a round can end with the model asking for tools instead of replying, and such a round is a tool round. When the model asks for tools, `models.loop` runs each requested tool, appends the calls and their results to the message list, and sends the list to the model again, ending when the model replies with text, takes the [clean exit](#the-clean-exit), or completes a tool turn in which an adhoc handler called [`models.stop()`](#ending-a-loop-early-with-modelsstop) (with no invalid-argument sibling failures). So the loop sends every round and runs every requested tool for you. Here the loop makes two rounds:
 
 1. Round 1 sends the user record, and the model asks for a search, so the round is a tool round.
 2. The loop runs the call and appends two records: an `assistant` record holding the call, and a `tool` record holding its result.
 3. Round 2 sends all three records, so the request includes a message whose message role is `tool` and whose content is the search result, and the model replies with text.
 4. The loop appends the terminal record and returns, so the reply is `messages[#messages].content`.
 
-The model can call every tool in the section entry's Static Set: the catalog tools the section offers with `tools.offer` before the first loop round, as their Packs render them, any tool a render adds that only the model sees, and the adhoc tools it offers (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)), all mixed in one loop, and `models.loop()` sends each tool call the model asks for to the matching tool. The loop keeps running rounds while the model answers with tool calls: it runs each round's calls, sends the conversation with the tool results back to the model for the next round, and can go through several tool rounds in a row within one call. It stops at the first reply that has plain text and no tool calls, or at the clean exit, and that reply lands as the last record of the list, unless the loop then finds a message in its inbox.
+The model can call every tool in the section entry's Static Set: the catalog tools the section offers with `tools.offer` before the first loop round, as their Packs render them, any tool a render adds that only the model sees, and the adhoc tools it offers (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)), all mixed in one loop, and `models.loop()` sends each tool call the model asks for to the matching tool. The loop keeps running rounds while the model answers with tool calls: it runs each round's calls, sends the conversation with the tool results back to the model for the next round, and can go through several tool rounds in a row within one call. It stops at the first reply that has plain text and no tool calls, at the clean exit (unless the loop then finds a message in its inbox), or right after committing a tool turn in which an adhoc handler called `models.stop()` with no invalid-argument sibling failures.
 
 After a tool round is answered, the loop starts the next round with a new request over the updated list. That request includes a `tool` message with each result, and the round after a batch of calls sends the model every result from that batch.
 
@@ -1518,11 +1518,14 @@ When one reply asks for several catalog tools, the loop issues those calls at on
 
 The loop appends a round's records only once every call in the round has its result, and then it appends the whole batch at once: one `assistant` record with empty text whose `tool_calls` holds every call id of the round in the model's order, then one `tool` record per call in the same order, all ahead of the final text reply. The `tool` records follow the order the model lists the calls, not the order they finish in, so a call listed first has its record first even when it finishes second. A round that calls two tools therefore adds three records, and the loop never leaves a half-answered batch: a tool round's records reach the list together, after every call in that round has an answer. While a batch's handlers run, the loop holds that batch back, so a handler sees the list as it stands before the round.
 
-When a bound tool fails during the loop, the loop keeps running. The tool's failure message, wrapped as untrusted text inside `<untrusted_input_` tags, becomes that call's `tool` record, and the loop goes on to the next round.
+When a bound tool fails during the loop, the loop keeps running. The tool's failure message, wrapped as untrusted text inside `<untrusted_input_` tags, becomes that call's `tool` record, and the loop goes on to the next round. When an adhoc tool call fails pre-call JSON Schema validation, the Engine skips the handler and returns a trusted field-level correction message as that call's `tool` record while valid sibling calls in the same round still run. Both adhoc schema failures and Pack `tool_invalid_arguments` failures count toward the per-tool consecutive invalid-argument retry cap (see [Invalid-argument retries and the retry cap](#invalid-argument-retries-and-the-retry-cap)).
+
+When an adhoc tool handler calls `models.stop()` during a batch, any remaining sibling tool calls in that same turn still run in order, and the loop commits the complete `assistant` tool-call record and all `tool` results atomically before returning `nil`. If any sibling call in that same turn failed argument validation, the retry-wins safeguard suppresses the stop for that turn so the model can fix the broken call on the next round (see [Ending a loop early with `models.stop`](#ending-a-loop-early-with-modelsstop)).
 
 Some failures end the loop partway through a round, and then the list stays as it was before that round:
 
 - An adhoc tool handler that raises ends `models.loop` in that round. The assistant tool-call record and the results of calls that have already returned are not appended to the list.
+- A tool that fails argument validation on a fourth consecutive round (past the 3-retry cap) aborts `models.loop` with `kind = "tool"` and `code = "tool_invalid_arguments"`, leaving that round uncommitted in `messages`.
 - When a tool call the model issues is dropped instead of answered, `models.loop` raises `canceled` at the call and leaves the list as it was before the round, so the round's assistant and `tool` records are not appended.
 - When the model calls a tool outside the section entry's tool scope (see [Tool scope](12-tools.md#tool-scope)), `models.loop` fails and leaves the list as it was before the round.
 
@@ -1581,7 +1584,7 @@ The cap counts how many times the model is asked within one `models.loop` call, 
 
 ### Reaching the round cap
 
-With `max_tool_iterations` set to N, a model that keeps calling tools gets exactly N rounds: when the Nth tool round is answered, `models.loop` raises `tool_loop_exhausted` instead of sending another request, so `max_tool_iterations: 1` allows one round. Caught, the error value's message is the cap's prose after the `models.loop` line:
+With `max_tool_iterations` set to N, a model that keeps calling tools gets exactly N rounds: when the Nth tool round is answered and commits, `models.loop` raises `tool_loop_exhausted` instead of sending another request, unless an adhoc tool handler in that Nth round ended the loop with [`models.stop()`](#ending-a-loop-early-with-modelsstop) (with no invalid-argument sibling call suppressing it), in which case `models.loop` returns `nil` cleanly. So `max_tool_iterations: 1` allows one round, which can finish with a text reply or with a single-shot stopping tool. Caught, the error value's message is the cap's prose after the `models.loop` line:
 
 ````text
 {file}:{line}: The tool-call limit was reached before a final reply. Stop calling tools and reply with what you have.
@@ -1607,6 +1610,42 @@ Left uncaught, the `tool_loop_exhausted` error ends the block, so the section's 
 | Above 1000, such as `1001` or `100000000000` | `max_tool_iterations must be <= 1000, got {raw}` |
 
 A value too large for 32 bits, such as `100000000000`, is range-checked rather than wrapped, so it gets the second message.
+
+### Invalid-argument retries and the retry cap
+
+Within one `models.loop` call, the Engine tracks consecutive rounds in which each tool fails argument validation. The tracker covers both adhoc tools failing pre-call JSON Schema validation (see [Pre-call argument validation](12-tools.md#pre-call-argument-validation)) and Pack tools returning `tool_invalid_arguments`. Each tool is tracked independently, and each `models.loop` call starts with fresh counters.
+
+By default, a tool allows up to 3 consecutive invalid-argument rounds. On rounds 1, 2, and 3, the failure message goes back to the model as that call's `tool` record so the model can correct its arguments. On the fourth consecutive round in which that tool fails argument validation, `models.loop` aborts with an error value of `kind = "tool"` and `code = "tool_invalid_arguments"`, leaving the aborted round uncommitted in `messages`. The error message names the tool, the retry limit, and the latest validation error:
+
+````text
+{file}:{line}: tool "{alias}" failed argument validation past the retry limit of 3 consecutive retries; latest error: {latest}
+````
+
+Consecutive invalid-argument counting follows two per-round rules so a single bad batch cannot burn the whole budget before the model sees feedback:
+
+- Multiple invalid calls to the same tool in one parallel round count as one invalid-argument round for that tool, not one per call.
+- A round in which a tool passes argument validation with zero invalid-argument failures for that tool resets its counter to zero. A round containing both valid and invalid calls to the same tool still counts as an invalid round for that tool.
+
+Left uncaught, the error ends the run with error code `tool_invalid_arguments` and the same message ending with ` (at {file}:{line})` at the `models.loop` line (see [Tool codes](16-limits-and-errors.md#tool-codes)).
+
+### Ending a loop early with `models.stop`
+
+An adhoc tool handler can end its enclosing `models.loop` call cleanly once the current tool-call turn finishes by calling `models.stop()`. `models.stop()` takes no arguments, returns `nil`, is non-suspending, and is idempotent when called more than once in the same tool turn.
+
+Calling `models.stop()` with any argument, `nil` included, raises a `lua`-kind error (`models.stop takes no arguments, got {type}`). Calling `models.stop()` outside an active `models.loop` - including in top-level section code, inside a script `tools.call`, or during `models.compact` - raises a `lua`-kind error (`models.stop is only available while models.loop is running`).
+
+When an adhoc tool handler calls `models.stop()` during a model turn, the loop finishes the turn in this order:
+
+1. Any remaining sibling tool calls in that same turn still run in the model's order.
+2. The loop commits the complete `assistant` tool-call record and every `tool` result record for the turn to `messages` atomically, so `messages` stays valid for any follow-up `models.loop` call in the same section.
+3. `models.loop` returns `nil` immediately without sending another model request and without re-reading the inbox (any queued messages wait for the chain's next `tasks.receive()`, `tasks.reply`, or `models.loop`).
+
+Two safeguards protect partial work:
+
+- **Retry wins over stop.** If any tool call in that same model turn failed argument validation - either an adhoc tool failing schema validation or a Pack tool returning `tool_invalid_arguments` - the Engine suppresses the stop for that turn, clears the stop request, and continues to the next model round so the model can fix the invalid sibling call instead of exiting with partial work.
+- **Handler raises unwind the stop.** If an adhoc handler raises an error after calling `models.stop()`, the error aborts `models.loop` with the round uncommitted and clears the stop state.
+
+Pairing typed `tools.adhoc` recording tools with `models.loop()` and `models.stop()` is Runvil's idiomatic structured-output pattern: the model calls small schema-validated recording tools and finishes in one round without a throwaway confirmation reply or brittle `json.decode` parsing of raw prose (see [Structured output with adhoc tools and `models.stop`](12-tools.md#structured-output-with-adhoc-tools-and-modelsstop)).
 
 ## What the model receives
 

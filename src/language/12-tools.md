@@ -1705,7 +1705,7 @@ local recent = tools.adhoc({
 end)
 ````
 
-Here `days` is optional, because `required` is an empty array, so the model may call `recent` with or without it. Any other `parameters` table is the short form, so `{ type = 'string' }` declares one string parameter named `type`. A catalog tool's `parameters` field reads as a JSON Schema object, such as `tools.get('web/search').parameters`, whose `type` is `'object'`, which is why the wrapper in [Adhoc tools with `tools.adhoc`](#adhoc-tools-with-toolsadhoc) can pass `t.parameters` straight through.
+Here `days` is optional, because `required` is an empty array, so the model may call `recent` with or without it. Any other `parameters` table is the short form, so `{ type = 'string' }` declares one string parameter named `type`. A catalog tool's `parameters` field reads as a JSON Schema object, such as `tools.get('web/search').parameters`, whose `type` is `'object'`, which is why the wrapper in [Adhoc tools with `tools.adhoc`](#adhoc-tools-with-toolsadhoc) can pass `t.parameters` straight through. The Engine validates every call's arguments against this schema before invoking the handler (see [Pre-call argument validation](#pre-call-argument-validation)).
 
 ### Calling an adhoc tool from Lua
 
@@ -1732,7 +1732,7 @@ return tools.call(grab, { value = 'hi' }) .. '|' .. tostring(tools.stats.tools['
 got hi|1
 ````
 
-Calls to an adhoc tool count in `tools.stats` like any other tool call, under the tool's id in `tools` and under the Pack id `adhoc` in `packs`, so `tools.stats.tools['adhoc/grab']` reads `1` after one call to `grab`. `tools.call('adhoc/grab', { value = 'hi' })` makes the same call by id. A block can define several adhoc tools with separate `tools.adhoc` calls before calling any of them.
+Calls to an adhoc tool count in `tools.stats` like any other tool call, under the tool's id in `tools` and under the Pack id `adhoc` in `packs`, so `tools.stats.tools['adhoc/grab']` reads `1` after one call to `grab`. `tools.call('adhoc/grab', { value = 'hi' })` makes the same call by id. A block can define several adhoc tools with separate `tools.adhoc` calls before calling any of them. When a script `tools.call` passes arguments that fail the adhoc tool's parameter schema, `tools.call` raises an error value of `kind = "tool"` (`code = "tool_invalid_arguments"`) before the handler runs (see [Pre-call argument validation](#pre-call-argument-validation)).
 
 ### An adhoc tool as a decision channel
 
@@ -1767,7 +1767,47 @@ When the model calls `decide` with `{"choice":"use_mcp"}`, the handler stores `u
 use_mcp
 ````
 
-This is the decision-tool idiom: you define and offer an adhoc tool as the verdict channel in the preamble, run `models.loop`, and use the captured verdict to shape the sections that follow. `var` passes the verdict on, while the offer and the conversation stay with the preamble's own section entry, so `Result` starts with an empty tool scope and an empty `messages`.
+This is the decision-tool idiom: you define and offer an adhoc tool as the verdict channel in the preamble, run `models.loop`, and use the captured verdict to shape the sections that follow. `var` passes the verdict on, while the offer and the conversation stay with the preamble's own section entry, so `Result` starts with an empty tool scope and an empty `messages`. Calling `models.stop()` inside the `decide` handler ends `models.loop()` right after the tool turn commits, saving the extra confirmation round.
+
+### Structured output with adhoc tools and `models.stop`
+
+The idiomatic way to collect structured output from a model in Runvil is to offer typed `tools.adhoc` recording tools inside `models.loop()` and end the loop with `models.stop()`, rather than asking the model to emit raw JSON text and calling `json.decode` on `messages[#messages].content`.
+
+Typed adhoc tools give you three advantages over raw JSON prose: the Engine validates every call against the tool's JSON Schema before your handler runs (see [Pre-call argument validation](#pre-call-argument-validation)), malformed calls return a trusted field-level correction message so the model can self-correct within the 3-retry cap without crashing your Lua on markdown fences or partial JSON, and `models.stop()` exits immediately once the tool batch commits without paying for a throwaway confirmation turn.
+
+Two shapes cover almost every structured-output task:
+
+- **Single-shot submission tool.** Define one typed `tools.adhoc` tool (with short-form or JSON Schema `parameters`), store the validated record in a local or `var`, and call `models.stop()` inside the handler so the section finishes in one model round (even with `max_tool_iterations: 1`):
+
+````markdown
+## Classify
+
+```lua
+local verdict = nil
+tools.offer(tools.adhoc({
+  name = 'submit_verdict',
+  description = 'Record the classification verdict',
+  parameters = {
+    type = 'object',
+    properties = {
+      label = { type = 'string', enum = { 'bug', 'feature', 'question' } },
+      confidence = { type = 'number', minimum = 0, maximum = 1 },
+    },
+    required = { 'label', 'confidence' },
+    additionalProperties = false,
+  },
+}, function(args)
+  verdict = args
+  models.stop()
+  return 'recorded'
+end))
+messages:user('Classify this report and call submit_verdict.')
+models.loop()
+return verdict.label
+```
+````
+
+- **One small tool call per item plus a `finish` tool.** When collecting a list of records (such as findings, citations, or tasks), define one small `tools.adhoc` recording tool per item (such as `add_finding`) alongside a `finish` tool that checks completeness and calls `models.stop()`. The model emits one small, schema-checked call per item instead of one large, brittle JSON document, and if one call in a parallel batch fails schema validation, the retry-wins rule suppresses `models.stop()` for that turn so the model can fix the broken item before exiting (see [Ending a loop early with `models.stop`](11-conversations.md#ending-a-loop-early-with-modelsstop)).
 
 ### Adhoc tool ids and wire names
 
@@ -1918,6 +1958,31 @@ The argument names are the ones the tool's parameter schema declares. The `decid
 
 Inside a handler written `function(args)`, the name `args` is that tool call's arguments, because a Lua parameter hides the global of the same name, which holds the run's arguments (see [Reading arguments from `args`](06-arguments.md#reading-arguments-from-args)). A handler that also needs the run's arguments gives its parameter another name, as in `function(params)`, or the block copies what it needs from the run's `args` into a local before it defines the handler.
 
+### Pre-call argument validation
+
+Before invoking an adhoc tool's handler, the Engine validates the call's JSON arguments against the tool's parameter schema. Validation runs on every adhoc call - whether made by Lua through `tools.call`, by a model directly, or by a model through `CallDynamicTool`.
+
+The Engine's validator checks these standard JSON Schema keywords and rules:
+
+- `type` (including union type arrays such as `{'string', 'null'}`), with exact whole-float `integer` coercion so Lua numbers like `3.0` satisfy `integer` while fractional values like `3.5` and out-of-range integers fail
+- `nullable` (`nullable = true` accepts JSON `null`)
+- `properties`, `required`, and `additionalProperties`
+- `items`, `minItems`, and `maxItems` for arrays
+- `enum` and `const`
+- numeric bounds: `minimum`, `maximum`, `exclusiveMinimum`, and `exclusiveMaximum`
+- string bounds: `minLength`, `maxLength`, and `pattern`
+- combinators: `anyOf` and `oneOf`
+- a nesting depth cap of 127 levels
+
+When `additionalProperties` is omitted from the schema - which is always true for short-form `parameters` and for tools that leave `parameters` out - extra keys are allowed. To reject unexpected fields, pass a full JSON Schema object with `additionalProperties = false` (or set `additionalProperties` to a sub-schema).
+
+What happens when arguments fail validation depends on the caller:
+
+- **Script `tools.call`.** Validation fails before the handler runs, reports `tool_call_failed`, counts the call in `tools.stats`, and raises an error value of `kind = "tool"` (`code = "tool_invalid_arguments"`) at the `tools.call` line with the message `Invalid arguments for '{alias}': {errors}. Fix the arguments and call the tool again.`
+- **Model calls (direct or via `CallDynamicTool`).** Validation skips the handler, reports `tool_call_failed`, counts the call in `tools.stats`, and returns the same field-level correction text (`Invalid arguments for '{alias}': {errors}. Fix the arguments and call the tool again.`) as a **trusted** `tool` result so the model can correct its arguments on the next round, while valid sibling calls in the same round still run.
+
+Model-side adhoc validation failures share the per-tool consecutive invalid-argument retry cap (default 3 retries per `models.loop` call) with catalog `tool_invalid_arguments` failures: up to 3 consecutive invalid-argument rounds return the correction text to the model, and a fourth consecutive invalid round aborts `models.loop` with `kind = "tool"` (`code = "tool_invalid_arguments"`) leaving the aborted round uncommitted (see [Invalid-argument retries and the retry cap](11-conversations.md#invalid-argument-retries-and-the-retry-cap)).
+
 ### Where a handler runs
 
 A call to an adhoc tool reaches the handler that `tools.adhoc` was given for that tool, so a call to `grab` runs the function defined as `grab` on the call's arguments. An adhoc tool's whole implementation is in the prompt: it is your Lua function, and it runs on the section entry's own Lua VM.
@@ -1977,7 +2042,15 @@ The results are strings, so a block can join several tool results with `..` into
 
 A handler can also run a model round of its own. A model-called handler that does `return 'inferred ' .. models.infer('inner prompt')` runs a nested [`models.infer`](10-models.md#running-a-round-with-modelsinfer) round, and the loop goes on with the handler's text as the call's result. A note-taking handler can append to the store with `store.append('notes.md', args.text .. '\n')`, and a handler can [`call`](08-jump-and-call.md#calling-a-section) a section or [`execute`](08-jump-and-call.md#where-execute-works) another prompt the same way.
 
-A handler that runs inside `models.loop` cannot offer: `tools.offer` and `tools.offer_dynamic` raise there, because the round that called the handler already froze the section entry's tool list (see [When an offer takes effect](#when-an-offer-takes-effect)), though `tools.adhoc` still defines a tool there. It cannot start a loop or a compaction either, so `models.loop`, with or without a model handle, and `models.compact` raise inside it (see [Argument errors](11-conversations.md#argument-errors)). `models.infer` and `tools.call` stay allowed, so a handler asks a side question with `models.infer`.
+A handler that runs inside `models.loop` cannot offer: `tools.offer` and `tools.offer_dynamic` raise there, because the round that called the handler already froze the section entry's tool list (see [When an offer takes effect](#when-an-offer-takes-effect)), though `tools.adhoc` still defines a tool there. It cannot start a loop or a compaction either, so `models.loop`, with or without a model handle, and `models.compact` raise inside it (see [Argument errors](11-conversations.md#argument-errors)). `models.infer`, `models.stop`, and `tools.call` stay allowed, so a handler asks a side question with `models.infer` and ends its enclosing loop cleanly with `models.stop()`.
+
+#### Ending `models.loop` with `models.stop`
+
+Inside a model-called adhoc handler, `models.stop()` marks the active `models.loop` to exit cleanly once the current tool-call batch finishes. `models.stop()` takes no arguments, returns `nil`, is non-suspending, and is idempotent when called more than once in the same tool turn.
+
+Calling `models.stop()` with any argument, `nil` included, raises a `lua` error (`models.stop takes no arguments, got {type}`). Calling `models.stop()` outside an active `models.loop()` - including in top-level section code, inside a script `tools.call` to the same adhoc tool, or during `models.compact` - raises a `lua` error (`models.stop is only available while models.loop is running`).
+
+When a handler calls `models.stop()`, any remaining sibling tool calls in the same turn still run in order, the complete `assistant` tool-call record and all `tool` results commit to `messages` atomically, and `models.loop()` returns `nil` immediately without another model round or an inbox check. Under the retry-wins rule, if any sibling tool call in that same turn failed argument validation, the stop is suppressed for that turn so the model can repair the broken call; and if a handler raises after calling `models.stop()`, the error aborts `models.loop()` with the round uncommitted and clears the stop state (see [Ending a loop early with `models.stop`](11-conversations.md#ending-a-loop-early-with-modelsstop)).
 
 #### A failing bound tool inside a handler
 
@@ -2431,6 +2504,7 @@ An adhoc tool call that runs alone runs your Lua handler with the call's argumen
 - When the run raises an error instead of answering a tool call or a batch, such as a call that failed to route, the loop raises that error unchanged, and the `models.loop` call ends.
 - When an adhoc tool handler's return value cannot be reported as tool text, `models.loop` raises the error from that report.
 - When an adhoc tool's handler raises, the run reports a failed tool call, the loop raises the handler's own value unchanged, and the list stays as it was before that round. In the `grab-raise-loop` prompt from [When a handler raises](#when-a-handler-raises), the second `grab` handler raises `own`, so `pcall(models.loop)` returns `false` with the raised value `own`, `#messages` stays 1 with only the user record, and a `tool_call_failed` event is recorded.
+- When a tool (adhoc or Pack) fails argument validation on a fourth consecutive round in the same `models.loop` call, past the 3-retry consecutive cap, `models.loop` raises an error value of `kind = "tool"` (`code = "tool_invalid_arguments"`) and leaves that round uncommitted in `messages` (see [Invalid-argument retries and the retry cap](11-conversations.md#invalid-argument-retries-and-the-retry-cap)).
 - When the run is being canceled and an adhoc tool's handler raises, `models.loop` raises the handler's error directly, without reporting the call.
 
 ### Events from the model's tool calls
@@ -2483,8 +2557,10 @@ How a failing tool call reaches you depends on who made the call. When the model
 
 | Failure | What the model sees | What Lua sees |
 |---|---|---|
-| A bound tool fails on a model call | The tool's model-safe error message, wrapped as untrusted, as that call's `tool` record | Nothing; `models.loop` goes on |
+| A bound tool fails on a model call | The tool's model-safe error message, wrapped as untrusted, as that call's `tool` record (up to 3 consecutive invalid-argument rounds for `tool_invalid_arguments`) | Nothing, and `models.loop` goes on; on a 4th consecutive `tool_invalid_arguments` round for that tool, `models.loop` raises kind `tool` (`code = "tool_invalid_arguments"`) |
 | A bound tool fails on a script call | Nothing | Kind `tool`, raised at `tools.call` |
+| An adhoc tool fails pre-call schema validation on a model call (direct or via `CallDynamicTool`) | A trusted field-level correction message as that call's `tool` record (handler skipped; up to 3 consecutive rounds) | Nothing, and `models.loop` goes on; on a 4th consecutive invalid-argument round for that tool, `models.loop` raises kind `tool` (`code = "tool_invalid_arguments"`) |
+| An adhoc tool fails pre-call schema validation on a script `tools.call` | Nothing | Kind `tool` (`code = "tool_invalid_arguments"`), raised at `tools.call` before the handler runs |
 | A script call names a string without a slash | Nothing | The Lua error `tools.call: "{name}" is not a tool id`, raised at `tools.call` |
 | A script call names an id that is neither a defined adhoc tool nor a catalog tool | Nothing | Kind `unbound_tool` with a `name` field, raised at `tools.call` |
 | A script call names a model-only tool | Nothing | Kind `model_only_tool` with a `name` field, raised at `tools.call` (see [Model-only tools](#model-only-tools)) |
@@ -2522,9 +2598,9 @@ When the model calls `web_fetch` once with `{}`, leaving out the `url`, and then
 tool|1|final answer
 ````
 
-`models.loop` returns without raising. The failure message is nonce-wrapped as untrusted text between `<untrusted_input_` and `</untrusted_input_` tags (see the [untrusted envelope](#what-a-tool-returns)), and it becomes that call's result and its `tool` record, so `messages[3].content` holds `web_fetch: missing url argument` inside those tags. The same holds when the call is one of several in a batch: the call still counts as answered, and the round goes on. The run reports a `tool_call_failed` event followed by a second `model_turn_completed`.
+`models.loop` returns without raising. The failure message is nonce-wrapped as untrusted text between `<untrusted_input_` and `</untrusted_input_` tags (see the [untrusted envelope](#what-a-tool-returns)), and it becomes that call's result and its `tool` record, so `messages[3].content` holds `web_fetch: missing url argument` inside those tags. The same holds when the call is one of several in a batch: the call still counts as answered, and the round goes on. The run reports a `tool_call_failed` event followed by a second `model_turn_completed`. For an adhoc tool that fails pre-call JSON Schema validation, the handler is skipped and the correction text comes back as a trusted `tool` record instead of inside `<untrusted_input_` tags (see [Pre-call argument validation](#pre-call-argument-validation)).
 
-The run never retries a failed tool call, so a prompt that wants another attempt makes it itself. A tool that fails inside `models.loop` is attempted once, and the [call count](#calling-tools-from-lua-and-counting-calls) records one call, so `tools.stats.tools['web/fetch']` reads `1`.
+The run never retries a failed tool call on its own, so a prompt that wants another attempt makes it itself. A tool that fails inside `models.loop` is attempted once per model call, and the [call count](#calling-tools-from-lua-and-counting-calls) records one call, so `tools.stats.tools['web/fetch']` reads `1`. When a model repeats invalid arguments to the same tool across consecutive rounds, however, the Engine enforces a 3-retry consecutive cap shared across adhoc schema validation and Pack `tool_invalid_arguments` failures: on the fourth consecutive invalid-argument round for that tool, `models.loop` aborts with `kind = "tool"` (`code = "tool_invalid_arguments"`) leaving the aborted round uncommitted (see [Invalid-argument retries and the retry cap](11-conversations.md#invalid-argument-retries-and-the-retry-cap)).
 
 #### Model-safe error messages
 
@@ -2532,11 +2608,11 @@ A model-safe error message is a tool's own short failure text, written so it can
 
 #### Failures that end `models.loop`
 
-Only a bound tool's own failure goes back to the model as a result. An error an adhoc tool's handler raises, a cancellation, or any other failure during the call ends `models.loop`. A handler that calls `error('handler exploded')` becomes the run's error, the model never sees it, and the loop ends there. A handler that raises its own table partway through a batch makes `pcall(models.loop)` return `false` with that same table, and the loop ends at the raise (see [When a handler raises](#when-a-handler-raises)).
+Only a bound tool's failure (within the 3-retry consecutive invalid-argument cap) or an adhoc tool's pre-call schema validation failure (within that same cap) goes back to the model as a tool result. Exceeding the 3-retry consecutive invalid-argument cap for a tool, an error an adhoc tool's handler raises, a cancellation, or any other failure during the call ends `models.loop`. A handler that calls `error('handler exploded')` becomes the run's error, the model never sees it, and the loop ends there. A handler that raises its own table partway through a batch makes `pcall(models.loop)` return `false` with that same table, and the loop ends at the raise (see [When a handler raises](#when-a-handler-raises)).
 
 ### A bound tool fails in a script call
 
-A failing bound tool called with `tools.call` raises an error value in the block that made the call. A dispatched tool's own failure reaches Lua with `kind` set to `tool`, and the value holds only the fields every error value has, so `name` reads as nil. Its `code` names the class of tool failure, one of `tool_invalid_arguments`, `tool_backend`, `tool_transport`, or `tool_other`. Its `message` field, and so `tostring(err)`, reads `{file}:{line}: {message}`, with the line of the `tools.call` and the tool's own model-safe failure text in place of `{message}`. For the failing fetch from the `catch-tool` prompt:
+A failing bound tool called with `tools.call`, or an adhoc tool whose arguments fail pre-call JSON Schema validation on a script `tools.call`, raises an error value in the block that made the call. A dispatched tool's own failure reaches Lua with `kind` set to `tool`, and the value holds only the fields every error value has, so `name` reads as nil. Its `code` names the class of tool failure, one of `tool_invalid_arguments`, `tool_backend`, `tool_transport`, or `tool_other` (pre-call adhoc validation always uses `tool_invalid_arguments`). Its `message` field, and so `tostring(err)`, reads `{file}:{line}: {message}`, with the line of the `tools.call` and the tool's own model-safe failure text (or the adhoc validation message `Invalid arguments for '{alias}': {errors}. Fix the arguments and call the tool again.`) in place of `{message}`. For the failing fetch from the `catch-tool` prompt:
 
 ````lua
 local ok, err = pcall(tools.call, 'web/fetch', {})
@@ -2646,11 +2722,12 @@ The hint appears only in that case. Two other mistakes get the same error withou
 
 ### Tool errors that end the run
 
-Five uncaught failures end the run with a tool code. A dispatched tool's failure keeps the tool's own code, one of `tool_invalid_arguments`, `tool_backend`, `tool_transport`, or `tool_other`, and the tool's failure text. A model call outside the round's offered set ends the run with `out_of_scope_tool`, a script call naming an id not bound in the run with `unbound_tool`, a script call naming a model-only tool with `model_only_tool`, and a `models.loop` call that reached its [round cap](11-conversations.md#tool-rounds-and-the-round-cap) without a final reply with `tool_loop_exhausted`. Each one ends the run with its own message:
+Five uncaught failures end the run with a tool code. A dispatched tool's failure (including an adhoc tool failing pre-call schema validation on a script `tools.call`, or a tool exceeding the 3-retry consecutive invalid-argument cap in `models.loop`) keeps its tool code, one of `tool_invalid_arguments`, `tool_backend`, `tool_transport`, or `tool_other`, and its failure text. A model call outside the round's offered set ends the run with `out_of_scope_tool`, a script call naming an id not bound in the run with `unbound_tool`, a script call naming a model-only tool with `model_only_tool`, and a `models.loop` call that reached its [round cap](11-conversations.md#tool-rounds-and-the-round-cap) without a final reply with `tool_loop_exhausted`. Each one ends the run with its own message:
 
 | Uncaught failure | Run message |
 |---|---|
-| A dispatched tool fails | `tool call failure: {message} (at {file}:{line})` |
+| A dispatched tool fails on a script `tools.call` (or an adhoc tool fails pre-call schema validation on `tools.call`) | `tool call failure: {message} (at {file}:{line})` |
+| A tool exceeds the 3-retry consecutive invalid-argument cap in `models.loop` (`tool_invalid_arguments`) | `tool {alias:?} failed argument validation past the retry limit of 3 consecutive retries; latest error: {latest} (at {file}:{line})` |
 | The model calls a tool outside the round's scope | `tool {name:?} is not in this section's scope; aliases this section offers: {static_aliases:?}`, followed by the not-offered hint when it applies, then `; a Dynamic Set tool is reached through GetDynamicTools and CallDynamicTool` when the section's Dynamic Set holds a tool, then ` (at {file}:{line})` |
 | A script call names an id not bound in the run | `tool {name:?} is not a tool in this run; catalog tools: {ids:?} (at {file}:{line})`, listing every tool id in the run's tool catalog |
 | A script call names a model-only tool | `tool {name:?} ({id}) is model-only: only a model may call it, so a script cannot; offer it with tools.offer and let the model call it (at {file}:{line})`, where `{id}` is the catalog tool's id (see [Model-only tools](#model-only-tools)) |

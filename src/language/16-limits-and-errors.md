@@ -156,6 +156,10 @@ The memory ceiling and the log event quota bound each section entry's Lua, and [
 
 The call depth cap of 8 is a fixed Engine constant, not one of the five run limits, so it is the same in every run, whatever the Harness and the prompt's frontmatter set. [The recursion depth cap](08-jump-and-call.md#the-recursion-depth-cap) covers how that cap works. An [`execute`](08-jump-and-call.md#prompts-that-execute-each-other) adds one level to the same count as a `call`, a spawned task, or a fanout arm, so the one cap holds across every prompt of a run: when a prompt nests a `call` and an `execute` in turn, the cap refuses the next one after four of each.
 
+### The invalid-argument retry cap
+
+Each `models.loop` call also enforces a per-tool consecutive invalid-argument retry cap of 3 retries by default (see [Invalid-argument retries and the retry cap](11-conversations.md#invalid-argument-retries-and-the-retry-cap)). Up to 3 consecutive rounds in which a tool fails argument validation - either an adhoc tool failing pre-call JSON Schema validation or a Pack tool returning `tool_invalid_arguments` - return the error to the model for recovery. Multiple invalid calls to the same tool in a single parallel round count once, a valid-only round for that tool resets its counter to zero, and a fourth consecutive invalid-argument round aborts `models.loop` with `kind = "tool"` and `code = "tool_invalid_arguments"`, leaving the aborted round uncommitted in `messages`. Each `models.loop` call starts with fresh counters.
+
 ## Lua memory and log quotas
 
 After this section you can predict when a block runs out of memory or log quota, read the error it raises, and rely on long loops running to the end.
@@ -946,7 +950,7 @@ Each broken merge rule has its own `tool_sets_invalid` message, where `{tool}` r
 
 A run fails with one of the other tool codes when a tool call goes wrong and the failure goes uncaught (see [Tool errors](12-tools.md#tool-errors)):
 
-- `tool_invalid_arguments`, `tool_backend`, `tool_transport`, or `tool_other`: a dispatched tool fails, because it rejects its arguments, its backend fails or refuses the request, the call fails at the transport layer, or for any other reason
+- `tool_invalid_arguments`, `tool_backend`, `tool_transport`, or `tool_other`: a dispatched tool fails, because it rejects its arguments, its backend fails or refuses the request, the call fails at the transport layer, or for any other reason. `tool_invalid_arguments` also fires when a script `tools.call` passes invalid arguments to an adhoc tool (failing pre-call JSON Schema validation before the handler runs) and when `models.loop` aborts on a tool's fourth consecutive invalid-argument round past the 3-retry cap (across adhoc schema validation and Pack `tool_invalid_arguments` failures), with message `tool "{alias}" failed argument validation past the retry limit of 3 consecutive retries; latest error: {latest} (at {file}:{line})`
 - `out_of_scope_tool`: the model calls a tool outside the section entry's [tool scope](12-tools.md#tool-scope)
 - `unbound_tool`: a `tools.call` names an id that is missing from both the defined adhoc tools and the run's catalog
 - `model_only_tool`: a `tools.call` names a catalog tool marked `model_only_call`
@@ -1133,6 +1137,7 @@ Left uncaught, a [`models.loop`](11-conversations.md#loop-arguments-and-errors) 
 | `empty_model_reply` | `empty_reply` |
 | `context_exhausted` | `context_exhausted` |
 | `tool_loop_exhausted`, `out_of_scope_tool` | the code with the same tag as the kind |
+| `tool` | `tool_invalid_arguments`, when a tool exceeds the 3-retry consecutive invalid-argument cap |
 | `model_failure` | its own model code, such as `overloaded` or `timeout` |
 | `model_required` | `model_required` |
 | `internal` | `tool_schema_invalid` or `tool_sets_invalid` for a failed tool freeze |
