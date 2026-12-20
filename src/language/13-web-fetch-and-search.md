@@ -55,11 +55,11 @@ Both tools return untrusted output, which is tool output whose trust level is un
 
 ### What the Host supplies
 
-A prompt can use the web Pack only on a Host that loads the web Plugin, which adds the Pack under its fully qualified name, `runvil/web`. The Plugin takes no configuration. It holds the client that fetches pages and the client that sends searches, and a prompt reaches both only through the Pack's two tools.
+A prompt can use the web Pack only on a Host that loads the web Plugin, which adds the Pack under its fully qualified name, `runvil/web`. The Plugin takes no configuration. It holds the client that fetches pages and the shared client that runs searches, and a prompt reaches both only through the Pack's two tools.
 
-The fetch tool needs nothing more from the Host. The search tool runs no search of its own: it sends each search to a Runvil Gateway, at the address the Host offers its Plugins for web search, and the Gateway runs it (see [Where a search goes](#where-a-search-goes)). A Host that offers no such address still has the Pack and both of its tools, and there `web/fetch` works while each `web/search` call fails (see [When the Host offers no web search](#when-the-host-offers-no-web-search)).
+The fetch tool uses its built-in client directly. The search tool reads the Host's `runvil/web-search` resource entry on each call and routes the search either to a Runvil Gateway, which custodies the search vendor's key centrally, or directly to Brave Search when a standalone Host such as `runvil-agent` holds a Brave key of its own (see [Where a search goes](#where-a-search-goes)). When a Host leaves that entry out, the Host still has the Pack and both of its tools, and `web/fetch` works while each `web/search` call fails (see [When the Host offers no web search](#when-the-host-offers-no-web-search)).
 
-Both web tools leave credentials out of their arguments, so a prompt never supplies an API key, a Gateway address, or a token. The fetch tool's only arguments are `url`, `max_chars`, and `raw`. The search tool accepts only `query`, `count`, `freshness`, `country`, `search_lang`, `safesearch`, `include_domains`, and `exclude_domains`, and refuses any other argument.
+Credentials and backend addresses stay in the Host's resource entry rather than in tool arguments. The fetch tool's only arguments are `url`, `max_chars`, and `raw`. The search tool accepts only `query`, `count`, `freshness`, `country`, `search_lang`, `safesearch`, `include_domains`, and `exclude_domains`, and refuses any other argument.
 
 ### Pack ids and tool ids
 
@@ -264,33 +264,36 @@ A call passes one JSON argument object whose `query` names what to search for. `
 
 ### Where a search goes
 
-Every `web/search` call goes where the Host says, and never where the prompt chooses. The Host offers its Plugins an entry named `runvil/web-search`, which holds the address of a Gateway's web search route and, when the Host has one, the Gateway's key. Each call gets the entry as it is when the call starts. The search tool sends the search to that address as one request and returns the Gateway's results, so the results you see depend on the search vendor behind the Host's Gateway.
+Every `web/search` call goes where the Host's `runvil/web-search` resource entry directs it when the call starts. Version 1 of `runvil/web-search` supports two backends, and the web Plugin runs both through one shared search client whose HTTP connection pools and slot-reservation rate limiter are shared across concurrent calls and runs:
 
-The search vendor's credential stays in the Gateway, out of the prompt's reach and out of the web Pack. The Pack takes no configuration, and the eight search arguments do not include a credential. The tool puts the Gateway's key into that one request and into nothing else, so no output and no error message holds it. Under Workshop, the entry names the Gateway that Workshop holds when the call starts, and that Gateway holds the search vendor's key, so the prompt never touches a search credential.
+- A Runvil Gateway (`provider` omitted or `"gateway"`, with `url` and optional `api_key`), where `web/search` posts the validated request as JSON to the Gateway's `/v1/tools/web_search` route, sending `Authorization: Bearer <api_key>` when `api_key` is non-empty and omitting `Authorization` when `api_key` is absent, `null`, or empty so a loopback Gateway admits the caller. The Gateway custodies the search vendor's key centrally and returns cleaned results, which is how Workshop routes searches through the Gateway it holds when a call starts. Gateway searches run unpaced by default unless the entry sets `max_rps`.
+- Direct Brave Search (`provider: "brave"`, with `api_key` and optional `base_url` defaulting to `https://api.search.brave.com/res/v1`), used when a standalone Host such as `runvil-agent` holds a Brave Search key of its own. `web/search` sends `GET {base_url}/web/search` with `api_key` in `X-Subscription-Token`, paced by the shared rate limiter at 1 request per second by default unless the entry sets `max_rps`. To fill up to `count` diverse results (defaulting to 10 when `count` is omitted), the client requests `min(count * 3, 20)` results from Brave (`3x` overfetch, capped at Brave's 20-result maximum) with `extra_snippets=true`, strips HTML tags and decodes HTML character references, strips tracking query parameters (`utm_*`, `fbclid`, `gclid`, `mc_cid`, and `mc_eid`) from result URLs, filters hosts against `include_domains` and `exclude_domains`, and keeps at most 2 results per host.
 
-A Host that moves its Gateway changes where the next search goes, because each call gets the entry anew. A Host that has no Gateway to offer leaves the entry out, and a search that starts then fails (see [When the Host offers no web search](#when-the-host-offers-no-web-search)).
+Credentials stay inside the Host's resource entry and the outbound authentication header (`Authorization` on Gateway requests, following up to 10 redirects and dropping the header off-origin; `X-Subscription-Token` on direct Brave requests, following up to 5 safe `http` or `https` redirects and stripping the header across any origin change). Any literal, JSON-escaped, percent-encoded, or truncated-tail copy of `api_key` in a non-2xx upstream error body is replaced with `<redacted>` before an error message is built, and resource-parse failures omit the entry's URL and key. Unlike `web/fetch`, which connects directly, the search client honors system and environment proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and Windows and macOS system proxy settings) read when the Plugin loads.
+
+Each call reads `runvil/web-search` anew when it starts, so a Host that switches its Gateway or updates its search backend changes where the next search goes. When a Host leaves the entry out, a search that starts then fails (see [When the Host offers no web search](#when-the-host-offers-no-web-search)).
 
 ### Reading the search results
 
-A successful search returns compact JSON text, with no whitespace between tokens, inside the untrusted envelope. The JSON is an object holding the `query` string the search ran and a `results` array, the same shape as the Gateway's search output. When nothing matches, the array is empty:
+A successful search returns compact JSON text, with no whitespace between tokens, inside the untrusted envelope. The JSON is an object holding the normalized `query` string and a `results` array, using the same shape whether the search ran through a Gateway or directly against Brave Search. When nothing matches, the array is empty:
 
 ````text
 {"query":"rust","results":[]}
 ````
 
-Each row of `results` has `title`, a non-empty `url`, and `description` first, in that order. A result with no title or description still includes both, as empty strings. A row can also include three more fields when the Gateway's reply holds them:
+Each row of `results` has `title`, a non-empty `url`, and `description` first, in that order. When a result omits a title or description, the row still includes both as empty strings. A row also includes up to three optional fields when the backend supplies them:
 
 - `age`, a human-readable age of the page, such as `"2 days ago"`
-- `site_name`, the hostname of the result's url when the Gateway derives one, such as `"www.rust-lang.org"` for the url `https://www.rust-lang.org/`
-- `extra_snippets`, an array of extra text snippets the Gateway reports for that result, such as `["Fast.","Safe."]`
+- `site_name`, the site's display name or a hostname derived from the result's url, such as `"rust-lang.org"` or `"www.rust-lang.org"`
+- `extra_snippets`, an array of extra text snippets reported for that result, such as `["Fast.","Safe."]`
 
-A row includes `age`, `site_name`, and `extra_snippets` only when they hold something the Gateway reported, so an absent age or site name and an empty snippet list are left out of the row. Here is a search for `rust` whose first result has all six fields and whose second has only the three that are always present:
+A row includes `age`, `site_name`, and `extra_snippets` only when they are present and non-empty, so an absent age or site name and an empty snippet list are left out of the row. On direct Brave Search, cleaned text fields are capped at 512 characters for `title`, 4,096 for `description`, 64 for `age`, 2,048 for `url`, and up to 8 `extra_snippets` of at most 1,024 characters each, with `site_name` taken from Brave's cleaned profile name or else the result URL's lowercase hostname with any leading `www.` stripped. Here is a search for `rust` whose first result has all six fields and whose second has only the three that are always present:
 
 ````text
 {"query":"rust","results":[{"title":"Rust","url":"https://www.rust-lang.org/","description":"A language.","age":"2 days ago","site_name":"www.rust-lang.org","extra_snippets":["Fast.","Safe."]},{"title":"","url":"https://e.com","description":""}]}
 ````
 
-Results appear in the order the search returns them. Only `query`, `results`, and the row fields `title`, `url`, `description`, `age`, `site_name`, and `extra_snippets` reach the prompt. Every result a successful search returns has a non-empty `url`, because a Gateway reply with any blank url is rejected whole before any output is built, and that rejection fails the call (see [Soft failures and hard failures](#soft-failures-and-hard-failures)).
+Results appear in the order the search returns them. Only `query`, `results`, and the row fields `title`, `url`, `description`, `age`, `site_name`, and `extra_snippets` reach the prompt. Every result a successful search returns has a non-empty `url`: direct Brave skips any hit whose cleaned URL is outside `http` and `https` or exceeds 2,048 characters, and a Gateway reply with any blank `url` is rejected whole before any output is built, failing the call (see [Soft failures and hard failures](#soft-failures-and-hard-failures)).
 
 `web/search` output is marked untrusted because it is external content that embeds third-party titles, URLs, and descriptions. It is wrapped with a nonce before it reaches model input, and the results reach the model as untrusted tool output.
 
@@ -311,35 +314,35 @@ Every argument has a fixed JSON type: `query`, `freshness`, `country`, `search_l
 | `query` | string | Required; 1 to 400 characters, not only whitespace | `The search query.` |
 | `count` | integer | 1 to 20 | `Max number of results.` |
 | `freshness` | string | `pd`, `pw`, `pm`, or `py` | `Freshness filter.` |
-| `country` | string | Not blank, at most 128 characters | `Country code for the search.` |
-| `search_lang` | string | Not blank, at most 128 characters | `Search language code.` |
+| `country` | string | Not blank, at most 128 characters (2 ASCII letters on direct Brave) | `Country code for the search.` |
+| `search_lang` | string | Not blank, at most 128 characters (2 or 3 ASCII letters on direct Brave) | `Search language code.` |
 | `safesearch` | string | `off`, `moderate`, or `strict` | `SafeSearch level.` |
-| `include_domains` | array of strings | At most 20 bare hostnames | `Only keep results from these hostnames.` |
-| `exclude_domains` | array of strings | At most 20 bare hostnames | `Drop results from these hostnames.` |
+| `include_domains` | array of strings | At most 20 bare hostnames (multi-label ASCII domains on direct Brave) | `Only keep results from these hostnames.` |
+| `exclude_domains` | array of strings | At most 20 bare hostnames (multi-label ASCII domains on direct Brave) | `Drop results from these hostnames.` |
 
-The `query` argument holds the search text. An optional scalar argument the call omits, meaning `count`, `freshness`, `country`, `search_lang`, or `safesearch`, is left unset rather than filled with a value. [Search argument rules and search errors](#search-argument-rules-and-search-errors) gives the error each refused value produces.
+The `query` argument holds the search text. An optional scalar argument the call omits, meaning `count`, `freshness`, `country`, `search_lang`, or `safesearch`, is left unset rather than filled with a value in the call's parsed request. [Search argument rules and search errors](#search-argument-rules-and-search-errors) gives the error each refused value produces.
 
 ### Limiting results with `count`
 
-The optional `count` argument is a whole number from 1 to 20 that sets the maximum number of results, such as `"count": 5`, and a value outside that range is refused. When `count` is omitted, it is left out of the search request, so the Gateway's own default number of results applies.
+The optional `count` argument is a whole number from 1 to 20 that sets the maximum number of results, such as `"count": 5`, and a value outside that range is refused. When `count` is omitted, a Gateway search leaves it out of the JSON request so the Gateway's own default applies, and a direct Brave search defaults to 10 results, requesting `min(count * 3, 20)` from Brave before domain filtering and the 2-per-host cap.
 
 ### Recent results with `freshness`
 
-The optional `freshness` argument restricts results by recency and accepts exactly one value from a closed set: `pd` (past day), `pw` (past week), `pm` (past month), or `py` (past year), such as `"freshness": "pw"`. The search request that `web/search` sends to the Gateway includes the call's freshness filter.
+The optional `freshness` argument restricts results by recency and accepts exactly one value from a closed set: `pd` (past day), `pw` (past week), `pm` (past month), or `py` (past year), such as `"freshness": "pw"`. Both Gateway and direct Brave searches forward the call's freshness filter in the outbound request.
 
 ### Region and language with `country` and `search_lang`
 
-The optional `country` argument targets one country's results and takes a country code string, not blank and at most 128 characters, such as `"country": "us"`. The optional `search_lang` argument is a search language code string under the same rule, not blank and at most 128 characters, such as `"search_lang": "en"`. Together, `country` and `search_lang` target a region and a language.
+The optional `country` argument targets one country's results and takes a country code string, such as `"country": "us"`. The optional `search_lang` argument targets a search language and takes a language code string, such as `"search_lang": "en"`. Upfront validation requires each string to be non-blank and at most 128 characters; on direct Brave Search, `country` must also trim to two ASCII letters and `search_lang` must trim to two or three ASCII letters, while on a Gateway search the Gateway applies its own code checks (see [Errors from the search bounds checks](#errors-from-the-search-bounds-checks)).
 
 ### Filtering with `safesearch`
 
-The optional `safesearch` argument sets the SafeSearch filtering level and accepts exactly one of `off`, `moderate`, or `strict`, such as `"safesearch": "strict"`. The search request that `web/search` sends to the Gateway includes the call's SafeSearch level.
+The optional `safesearch` argument sets the SafeSearch filtering level and accepts exactly one of `off`, `moderate`, or `strict`, such as `"safesearch": "strict"`. Both Gateway and direct Brave searches forward the call's SafeSearch level in the outbound request.
 
 ### Keeping and dropping sites
 
 The optional `include_domains` argument is a list of hostnames, and the search keeps only results from those sites, such as `"include_domains": ["example.com"]`. The optional `exclude_domains` argument is a list of hostnames whose results the search drops, such as `"exclude_domains": ["example.com"]`.
 
-Each list holds at most 20 bare hostnames, and a longer list is refused. Each entry must be non-blank, at most 128 characters, and free of `/`, whitespace, and control characters, and both lists get the same checks. Omitting either list is the same as passing an empty list, and an empty list is valid, because the only limit on a list's length is the maximum. From Lua, write an empty list as `json.array()`, as in `include_domains = json.array()`, because a bare `{}` is sent as the empty object `{}`, which is the wrong JSON type for a domain list (see [Encoding and decoding JSON with `json`](05-lua-environment.md#encoding-and-decoding-json-with-json)). A list the call omits lets every result through on that side, and so does an empty list: `web/search` leaves both out of the search request.
+Each list holds at most 20 bare hostnames, and a longer list is refused. Upfront validation requires each entry to be non-blank, at most 128 characters, and free of `/`, whitespace, and control characters, and direct Brave Search further requires each entry (after trimming whitespace and any trailing `.`) to be a multi-label ASCII domain name such as `example.com`. Omitting either list is the same as passing an empty list, and an empty list is valid, because the only limit on a list's length is the maximum. From Lua, write an empty list as `json.array()`, as in `include_domains = json.array()`, because a bare `{}` is sent as the empty object `{}`, which is the wrong JSON type for a domain list (see [Encoding and decoding JSON with `json`](05-lua-environment.md#encoding-and-decoding-json-with-json)). An omitted or empty list lets every result through on that side: a Gateway search omits empty domain lists from its JSON request body, and a direct Brave search filters results client-side against each domain and its subdomains.
 
 ### What the model sees for search
 
@@ -498,14 +501,14 @@ Because fetch drops a `#fragment` from the `url` argument before the request (se
 
 ### Search failures
 
-A `web/search` call whose arguments are accepted can still fail: the Host may offer no web search, the request may fail on the network, or the Gateway may answer with an error. Every search failure is a hard failure that fails the call. A failed `web/search` call has a tool error kind that tells the causes apart:
+A `web/search` call whose arguments are accepted can still fail: the Host may leave web search unconfigured, the request may fail or time out on the network, or the search backend (the Gateway or Brave Search) may answer with an error. Every search failure is a hard failure that fails the call. A failed `web/search` call has a tool error kind that tells the causes apart:
 
 | Tool error kind | Cause |
 |---|---|
 | `InvalidArguments` | The search refused the call's arguments |
-| `Transport` | The Host offers no web search, or the search request failed |
-| `Backend` | The Gateway answered with an error status or sent a reply the tool rejects |
-| `Other` | The Host's `runvil/web-search` entry is not version 1, the search's task did not finish, or the tool could not render the results as JSON text |
+| `Transport` | The Host offers no web search, or the search request failed, timed out, or hit a Brave URL or redirect transport rule |
+| `Backend` | The Gateway or Brave Search answered with an error status, sent a redirect missing a valid `Location`, or sent a reply the client rejects |
+| `Other` | The Host's `runvil/web-search` entry is not a valid version-1 entry, a Brave API key could not be encoded in an HTTP header, the search's task did not finish, or the tool could not render the results as JSON text |
 
 [Search argument rules and search errors](#search-argument-rules-and-search-errors) gives the message for each failure.
 
@@ -565,7 +568,7 @@ An uncaught hard fetch failure ends the run with the tool code its tool error ki
 tool call failure: url must not contain userinfo (at {file}:{line})
 ````
 
-An uncaught search failure ends the run the same way, with the tool code its tool error kind names, such as `tool_transport` or `tool_backend`, and the text `tool call failure: {message} (at {file}:{line})`. On a Host that offers no web search, that text is `tool call failure: web_search: the host offers no web search right now (at {file}:{line})`, and when the request to the Gateway fails, it is `tool call failure: web_search: request failed (at {file}:{line})`.
+An uncaught search failure ends the run the same way, with the tool code its tool error kind names, such as `tool_transport` or `tool_backend`, and the text `tool call failure: {message} (at {file}:{line})`. On a Host that offers no web search, that text is `tool call failure: web_search: the host offers no web search right now (at {file}:{line})`, when the outbound request fails to connect or send, it is `tool call failure: web_search: request failed (at {file}:{line})`, and when the 30-second deadline passes, it is `tool call failure: web_search: request timed out (at {file}:{line})`.
 
 ### Messages reach you unchanged
 
@@ -1309,7 +1312,7 @@ return tools.call('web/search', {
 ```
 ````
 
-These arguments pass every check, so on a Host that offers web search the call sends the search to the Gateway, and `country` and `search_lang` reach it unchanged as `us` and `en`. `web/search` checks its arguments before it does anything else, and only a call that passes every check sends a search. A call with an invalid argument fails with tool error kind `InvalidArguments` before any request goes out, and it fails the same way on every Host, whether or not the Host offers web search. This `Search` section replaces the one in `search-web`:
+These arguments pass every check, so on a Host that offers web search the call sends the search to the Host's configured backend, with `country` and `search_lang` passed as `us` and `en`. `web/search` parses its arguments and checks their general bounds before reading `runvil/web-search`, so a parse or bounds error fails with tool error kind `InvalidArguments` the same way on every Host, even when the Host leaves `runvil/web-search` out. On a direct Brave entry, the client then checks Brave's country, language, and multi-label domain rules before acquiring a rate-limit slot or opening a connection. This `Search` section replaces the one in `search-web`:
 
 ````markdown
 ## Search
@@ -1353,7 +1356,7 @@ The `web_search: invalid arguments` message reads the same for every parse failu
 
 ### Errors from the search bounds checks
 
-A call that parses then goes through the bounds checks, which report only the first failure, in this order: `query` empty, `query` length, `count`, `country`, `search_lang`, `include_domains`, `exclude_domains`, with each domain list's size checked before its entries. Every bounds error has tool error kind `InvalidArguments`:
+A call that parses then goes through the upfront bounds checks before `runvil/web-search` is read. They report only the first failure, in this order: `query` empty, `query` length, `count`, `country`, `search_lang`, `include_domains`, `exclude_domains`, with each domain list's size checked before its entries. Every bounds error has tool error kind `InvalidArguments`:
 
 | Rule broken | Message |
 |---|---|
@@ -1365,51 +1368,65 @@ A call that parses then goes through the bounds checks, which report only the fi
 | a domain list has more than 20 hostnames | `web_search: include_domains may list at most 20 hostnames` or `web_search: exclude_domains may list at most 20 hostnames` |
 | a domain list has an entry that is not a bare hostname | `web_search: include_domains contains an invalid hostname` or `web_search: exclude_domains contains an invalid hostname` |
 
+When `runvil/web-search` names direct Brave Search (`provider: "brave"`), the client runs three more `InvalidArguments` checks, in order (`country`, `search_lang`, `include_domains`, `exclude_domains`), before acquiring a rate-limit slot or opening a connection:
+
+| Direct Brave rule broken | Message |
+|---|---|
+| `country`, after trimming whitespace, is not two ASCII letters | `web_search: country must be two ASCII letters` |
+| `search_lang`, after trimming whitespace, is not two or three ASCII letters | `web_search: search_lang must be two or three ASCII letters` |
+| a domain list entry, after trimming whitespace and any trailing `.`, is not a multi-label ASCII domain name | `web_search: include_domains contains an invalid hostname` or `web_search: exclude_domains contains an invalid hostname` |
+
 Some of these rules need more detail:
 
-- A whitespace-only `query` fails as empty even though it meets the schema's `minLength` of 1. The `query` goes into the search request exactly as written, and its 400-character check counts any surrounding whitespace, because trimming applies only to the emptiness check.
-- `country` and `search_lang` are checked only for blankness and length, so any non-blank string of at most 128 characters passes, whether or not it is a real country or language code, and reaches the Gateway unchanged. The Gateway checks the arguments again by rules of its own, which are stricter in places, such as the form of a country code, and it answers a value it refuses with an error status (see [When the search request fails](#when-the-search-request-fails)).
-- Each `include_domains` and `exclude_domains` entry must be a bare hostname such as `example.com`: not blank, at most 128 characters, and free of `/`, whitespace, and control characters, so a full URL or a hostname with a path is an invalid entry.
-- One invalid entry fails the whole call, even when the list's other entries are valid, and the message names the list but not the entry.
+- A whitespace-only `query` fails as empty even though it meets the schema's `minLength` of 1, and its 400-character check counts any surrounding whitespace before trimming. On a Gateway search, `query` goes into the JSON body as written; on a direct Brave search, surrounding whitespace is trimmed for the outbound `q` parameter and the returned `query` field.
+- Upfront checks test `country` and `search_lang` only for blankness and the 128-character bound. On a direct Brave search, `country` must then trim to two ASCII letters and `search_lang` to two or three ASCII letters, failing locally with `InvalidArguments`. On a Gateway search, any non-blank string up to 128 characters reaches the Gateway unchanged, where the Gateway applies its own stricter code rules and answers a value it refuses with an HTTP error status (see [When the search request fails](#when-the-search-request-fails)).
+- Upfront checks require each `include_domains` and `exclude_domains` entry to be non-blank, at most 128 characters, and free of `/`, whitespace, and control characters, so a full URL or a hostname with a path is refused. Direct Brave Search further checks that each trimmed entry (with any trailing `.` removed) is at most 253 bytes and consists of at least two dot-separated labels of 1 to 63 ASCII letters, digits, or `-`, with `-` only inside a label.
+- One invalid entry fails the whole call, even when the list's other entries are valid, and the message names the list rather than the entry.
 - An empty `include_domains` or `exclude_domains` list is valid and keeps every result, the same as leaving the list out (see [Keeping and dropping sites](#keeping-and-dropping-sites)).
 
 ### When the Host offers no web search
 
-A search needs the Host's `runvil/web-search` entry (see [Where a search goes](#where-a-search-goes)). When a call starts on a Host that offers no entry, the search fails without sending a request, with tool error kind `Transport` and this message:
+A search needs the Host's `runvil/web-search` entry (see [Where a search goes](#where-a-search-goes)). When a call starts on a Host that leaves that entry out, the search fails without sending a request, with tool error kind `Transport` and this message:
 
 ````text
 web_search: the host offers no web search right now
 ````
 
-The Pack and `web/fetch` work all the same on such a Host. The message covers a Host that has no web search at all and a Host whose Gateway is down right now, and because each call gets the entry anew, a later call can succeed. Under Workshop, a search gets this message while Workshop has no Gateway to offer: when no Gateway is registered, when the heartbeat reports the Gateway down, or when the Gateway's URL or key cannot be used.
+The Pack and `web/fetch` work all the same on such a Host. The message covers a standalone Host configured without a Gateway or Brave key as well as a Host whose Gateway is unavailable right now, and because each call reads the entry anew, a later call can succeed. Under Workshop, a search gets this message before a Gateway is registered, while the heartbeat reports the Gateway down, or when the Gateway's URL or key is unusable.
 
-The entry has a version, and `web/search` reads version 1. An entry of another version, or one whose fields are not those of version 1, fails the call without sending a request, with tool error kind `Other` and this message:
+The entry has a version, and `web/search` reads version 1. An entry of another version, or one that does not match a valid version-1 Gateway or Brave shape (such as an unknown `provider`, a Gateway entry missing a non-blank `url`, a `"brave"` entry missing a non-empty `api_key` or giving a blank `base_url`, or a non-positive or non-finite `max_rps`), fails the call without sending a request, with tool error kind `Other` and this message:
 
 ````text
 web_search: the host's runvil/web-search entry is not version 1
 ````
 
-Neither message quotes the entry, which can hold the Gateway's key.
+Neither message quotes the entry, its endpoint URL, or its `api_key`.
 
 ### When the search request fails
 
-A search that has its entry sends one request to the Gateway. Each search finishes or fails within a fixed 30-second deadline that a prompt cannot change, which covers the whole exchange, the reading of the reply included, so a stalled Gateway fails the call instead of hanging the run. The failures are:
+Once argument and resource checks pass, the search waits for its rate-limit slot when pacing applies (1 request per second by default on direct Brave, or `max_rps` when configured) and then runs the HTTP exchange under a fixed 30-second deadline that a prompt cannot change. That deadline covers sending the request, following any redirects, and reading the reply body, so a stalled Gateway or Brave endpoint fails the call instead of hanging the run. The failures are:
 
 | What happened | Tool error kind | Message |
 |---|---|---|
-| The connection was refused or failed, or the deadline passed while the request was being sent | `Transport` | `web_search: request failed` |
-| Reading a successful response's body failed, including the deadline passing mid-read | `Transport` | `web_search: reading response failed` |
-| The Gateway answered with a status outside the 2xx range | `Backend` | `web_search: backend returned {code}: {body}` |
-| The Gateway answered with an error status and the connection dropped while its error body was read | `Backend` | `web_search: backend returned {code}, and its error body could not be read` |
-| A successful response was larger than 256 KiB (262,144 bytes) | `Backend` | `web_search: response body exceeded 262144 bytes` |
+| The 30-second deadline passed while sending the request, following redirects, or reading the response body | `Transport` | `web_search: request timed out` |
+| Connecting or sending the request failed for a reason other than a timeout | `Transport` | `web_search: request failed` |
+| Reading a successful response's body failed for a reason other than a timeout | `Transport` | `web_search: reading response failed` |
+| A direct Brave `base_url` is not a valid `http` or `https` URL with a host | `Transport` | `web_search: invalid Brave base URL` |
+| A direct Brave redirect targeted a scheme other than `http` or `https` (or lacked a host) | `Transport` | `web_search: redirect targeted a disallowed URL scheme` |
+| A direct Brave request exceeded 5 redirects | `Transport` | `web_search: too many redirects` |
+| A direct Brave redirect omitted `Location` or gave an invalid `Location` URL | `Backend` | `web_search: redirect omitted Location header` or `web_search: redirect Location was not a valid URL` |
+| The Gateway or Brave answered with a status outside the 2xx range | `Backend` | `web_search: backend returned {code}: {body}` |
+| The Gateway or Brave answered with an error status and its error body could not be read | `Backend` | `web_search: backend returned {code}, and its error body could not be read` |
+| A successful response exceeded the backend size cap (256 KiB / 262,144 bytes from a Gateway, or 8 MiB / 8,388,608 bytes from direct Brave) | `Backend` | `web_search: response body exceeded 262144 bytes` or `web_search: response body exceeded 8388608 bytes` |
 | A successful response was not valid UTF-8 | `Backend` | `web_search: response body was not valid UTF-8` |
-| A successful response was not JSON, lacked the `query` string or the `results` array, had a row without a string `url`, or had a known field of the wrong type | `Backend` | `web_search: malformed search response` |
-| A result row had a `url` that is empty or only whitespace | `Backend` | `web_search: malformed search response: result {index} has an empty url` |
+| A successful Gateway response was not JSON, lacked `query` or `results`, had a row without a string `url`, or had a known field of the wrong type, or a successful Brave response was not a JSON object | `Backend` | `web_search: malformed search response` |
+| A Gateway result row had a `url` that is empty or only whitespace | `Backend` | `web_search: malformed search response: result {index} has an empty url` |
+| A direct Brave `api_key` could not be encoded in an HTTP header | `Other` | `web_search: Brave API key cannot be encoded in an HTTP header` |
 | The task that runs the search did not finish | `Other` | `web_search: the search task did not finish` |
 | The tool could not render the results as JSON text | `Other` | `web_search: the results could not be rendered` |
 
-The index in the empty-url message is zero-based and names the first such row, so a blank second row gives `web_search: malformed search response: result 1 has an empty url`.
+The index in the empty-url message applies to Gateway replies: it is zero-based and names the first such row, so a blank second row gives `web_search: malformed search response: result 1 has an empty url` (direct Brave skips hits whose cleaned URL falls outside `http` and `https` or exceeds 2,048 characters).
 
-The `backend returned {code}: {body}` message names the HTTP status and the Gateway's error body, with an empty body shown as `(empty body)`, as in `web_search: backend returned 503: (empty body)` or `web_search: backend returned 502: upstream down`. The quoted body is cut to its first 2000 bytes and has its control characters escaped, newline, carriage return, and tab as `\n`, `\r`, and `\t` and any other as `\u{xxxx}`, so the message stays on one line. When the error body cannot be read, the message says so instead, as in `web_search: backend returned 500, and its error body could not be read`. A search argument that `web/search` accepts and the Gateway refuses fails this way too, with the Gateway's error body after the status.
+The `backend returned {code}: {body}` message names the HTTP status and quotes up to the first 2,000 bytes of the upstream error body, as in `web_search: backend returned 503: (empty body)` or `web_search: backend returned 502: upstream down`. When an `api_key` is configured, JSON error payloads with a string `error.message` or `error.detail` have that text extracted, blank Brave error bodies (and whitespace-only keyed error bodies) render as `(empty body, status {code})`, and any literal, JSON-escaped, percent-encoded, or truncated-tail copy of `api_key` is replaced with `<redacted>`. Control characters in `{body}` are escaped, newline, carriage return, and tab as `\n`, `\r`, and `\t` and any other as `\u{xxxx}`, so the message stays on one line. When the error body cannot be read, the message reads `web_search: backend returned {code}, and its error body could not be read`. A search argument that passes upfront bounds checks and is refused by the Gateway fails this way too, with the Gateway's error body after the status.
 
-A successful response over 256 KiB is rejected whole rather than truncated, and that size check runs before the JSON shape is checked. Extra fields the Gateway adds beyond the known ones are ignored.
+A successful response over the backend's byte cap (256 KiB from a Gateway, 8 MiB from direct Brave) is rejected whole rather than truncated, and that size check runs before JSON parsing. Extra fields in the upstream JSON beyond the known ones are ignored.
