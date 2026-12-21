@@ -35,7 +35,7 @@ Two lines do the work. `uses: [web]` in the frontmatter declares that the prompt
 
 ### Tools and Packs
 
-A tool is one operation a prompt can ask for, and every tool is implemented by a Pack, the unit that supplies tools or prelude helpers to a run (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)). Runvil's bundled Plugins supply four Packs: `runvil/std` for reading, writing, searching, and deleting files, `runvil/bash` for running commands in an in-process bash shell, `runvil/web` (`Search the web and fetch pages`, covered in [Web fetch and search](13-web-fetch-and-search.md#what-the-web-pack-gives-a-prompt)), and `runvil/urls` for RFC 3986 URL operations in Lua (see [File and shell Packs](#file-and-shell-packs) and [The `urls` Pack prelude](#the-urls-pack-prelude)). Every Host also builds in `runvil/user` and `runvil/subagents`.
+A tool is one operation a prompt can ask for, and every tool is implemented by a Pack, the unit that supplies tools or prelude helpers to a run (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)). Runvil's bundled Plugins supply five Packs: `runvil/std` for reading, writing, searching, and deleting files, `runvil/bash` for running commands in an in-process bash shell, `runvil/web` (`Search the web and fetch pages`, covered in [Web fetch and search](13-web-fetch-and-search.md#what-the-web-pack-gives-a-prompt)), `runvil/urls` for RFC 3986 URL operations in Lua, and `runvil/lexical` for deterministic text normalization, fuzzy matching, chunking, BM25, and TF-IDF deduplication in Lua (see [File and shell Packs](#file-and-shell-packs), [The `urls` Pack prelude](#the-urls-pack-prelude), and [The `lexical` Pack prelude](#the-lexical-pack-prelude)). Every Host also builds in `runvil/user` and `runvil/subagents`.
 
 Every Pack is named by a Pack id, and every tool is named by a tool id. Each tool has three things, all set by the Pack that implements it:
 
@@ -2743,7 +2743,7 @@ Each run message ends with the prompt file and the line of the call that failed,
 
 After this section you can use the globals a Pack's prelude installs, and you know the rules a prelude follows and the errors it can raise.
 
-A [Pack prelude](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals) is a native prelude opener or Lua source (or both) that a Pack ships and that reaches the prompt's run, where it defines global names the prompt's Lua uses. Among the Packs that ship with Runvil, `runvil/urls` installs a native prelude defining the `urls` table (covered in [The `urls` Pack prelude](#the-urls-pack-prelude)). To see how a Lua-source prelude wraps a Pack's own tools, suppose a Host has the third-party Pack `acme/issue-tracker`, whose Pack id is `issue-tracker` and whose tool `issue-tracker/open` opens a ticket with the `title` it is given and answers with the new ticket's id. This is its prelude:
+A [Pack prelude](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals) is a native prelude opener or Lua source (or both) that a Pack ships and that reaches the prompt's run, where it defines global names the prompt's Lua uses. Among the Packs that ship with Runvil, `runvil/urls` installs a native prelude defining the `urls` table (covered in [The `urls` Pack prelude](#the-urls-pack-prelude)) and `runvil/lexical` installs a native prelude defining the `lexical` table (covered in [The `lexical` Pack prelude](#the-lexical-pack-prelude)). To see how a Lua-source prelude wraps a Pack's own tools, suppose a Host has the third-party Pack `acme/issue-tracker`, whose Pack id is `issue-tracker` and whose tool `issue-tracker/open` opens a ticket with the `title` it is given and answers with the new ticket's id. This is its prelude:
 
 ````lua
 local pack = ...
@@ -2829,7 +2829,7 @@ At a prelude's top level, `...` holds the Pack's id, the second segment of its f
 
 This lets a prelude's functions build their own Pack's tool ids without spelling the Pack id out. The `issue-tracker` prelude above uses this pattern: its `tools.call(pack .. "/open", { title = title })` reaches `issue-tracker/open`.
 
-A Pack can ship a native prelude opener (such as `runvil/urls`), Lua source text, or both. When a Pack supplies both, the native opener runs first on the prelude's environment table and the Lua source runs second in that same environment with `...` set to the Pack's id. Lua source preludes must be plain source text, because the Engine loads them in text mode.
+A Pack can ship a native prelude opener (such as `runvil/urls` or `runvil/lexical`), Lua source text, or both. When a Pack supplies both, the native opener runs first on the prelude's environment table and the Lua source runs second in that same environment with `...` set to the Pack's id. Lua source preludes must be plain source text, because the Engine loads them in text mode.
 
 ### Which prelude values become globals
 
@@ -3164,3 +3164,86 @@ return assert(urls.resolve('https://example.org/docs/v1/guide.html#intro', '../a
 ````
 
 This returns `https://example.org/docs/api/index.html?lang=en`. When `ref` is already an absolute URI, `urls.resolve` returns its normalized target directly.
+
+## The `lexical` Pack prelude
+
+After this section you can declare `uses: [lexical]` and use the eleven functions on the `lexical` global table to normalize Unicode text, tokenize and stem words, match entity names fuzzily, split long documents into chunks, rank passages with BM25, extract query-focused excerpts, and detect or cluster near-duplicate evidence bullets with TF-IDF cosine in Lua.
+
+````markdown
+---
+name: dedup-evidence
+description: Flags overlapping evidence bullets across parallel research categories.
+runvil: 0
+uses: [lexical]
+---
+
+## Run
+
+```lua
+local bullets = {
+  'The C++ Alliance (EIN 82-2439331) obtained 501(c)(3) status in September 2019 and files Form 990-PF.',
+  'Edison Design Group open-sourced its C++ compiler front end under Apache 2.0 on September 30, 2026.',
+  'IRS Form 990-PF filings for EIN 82-2439331 classify The C++ Alliance as a private operating foundation.',
+}
+local clusters = lexical.cluster(bullets, { threshold = 0.25 })
+return json.encode(clusters)
+```
+````
+
+On a Host that loads the `lexical` Plugin, the run result is:
+
+```text
+[[1,3]]
+```
+
+The `lexical` Plugin inserts one Pack, `runvil/lexical`, whose Pack id is `lexical`. Its catalog tool list is empty (`#tools.packs.get('lexical').tools == 0`), and its native prelude installs the sealed read-only global table `lexical` in every section entry of each prompt that declares `uses: [lexical]` (or `uses: [runvil/lexical]`). Every call runs synchronously and deterministically in memory over UTF-8 strings and contiguous 1-based string sequences with zero external I/O. Character limits (`max_chars`, `chunk_chars`, `overlap`, `min_len`) count Unicode scalar values.
+
+Wrong argument types, non-UTF-8 strings, holes or non-integer keys in sequence arguments, non-string or unknown keys in option tables, non-finite numbers (`NaN` / infinity), and out-of-range numeric bounds raise a `lua_runtime` error prefixed with the function name (for example `lexical.bm25:`). Returned lists are marked Lua sequences, so empty results encode as `[]` with `json.encode`:
+
+| Function | Returns | Purpose |
+|---|---|---|
+| `lexical.normalize(text [, opts])` | `string` | Cleans Unicode typography, diacritics, case, and whitespace |
+| `lexical.tokenize(text [, opts])` | `string[]` | Splits UTF-8 text into Unicode alphanumeric tokens with optional stopword removal and Porter stemming |
+| `lexical.similarity(a, b [, opts])` | `number` | Symmetric `[0.0, 1.0]` similarity between two strings |
+| `lexical.fuzzy_match(query, candidates [, opts])` | `{ { index, score }, ... }` | Ranks candidate names or labels against `query` |
+| `lexical.chunk(text [, opts])` | `string[]` | Splits text on paragraph, sentence, and word boundaries with optional overlap |
+| `lexical.bm25(query, docs [, opts])` | `{ { index, score }, ... }` | Ranks documents against `query` with non-negative Lucene-IDF Okapi BM25 |
+| `lexical.excerpt(query, text_or_docs [, opts])` | `string` | Chunks and ranks passages with BM25, joining top hits in original document order up to `max_chars` |
+| `lexical.similar_pairs(docs [, opts])` | `{ { i, j, score }, ... }` | All-pairs symmetric `[0.0, 1.0]` TF-IDF cosine similarity above `threshold` |
+| `lexical.cluster(docs [, opts])` | `integer[][]` | Agglomerative near-duplicate clustering over TF-IDF cosine |
+| `lexical.dedup(docs [, opts])` | `string[]` or `integer[]` | Greedy first-seen near-duplicate collapse over TF-IDF cosine |
+| `lexical.keywords(input [, opts])` | `{ { term, score }, ... }` | Top distinctive terms and optional bigrams from a string or document list |
+
+### Normalizing and tokenizing text
+
+`lexical.normalize(text [, opts])` cleans Unicode prose into consistent ASCII punctuation and whitespace. All four option keys are booleans:
+
+- `ascii_punct` (default `true`): turns em-dashes into `' - '`, en/figure/minus dashes into `'-'`, curly quotes into ASCII `'`/`"`, ellipsis into `'...'`, non-breaking/Unicode spaces into `' '`, and strips zero-width characters and soft hyphens.
+- `ascii_fold` (default `false`): folds Latin accented letters (`René` -> `Rene`, `Búzios` -> `Buzios`) and strips combining diacritical marks.
+- `collapse_ws` (default `true`): collapses runs of whitespace into a single ASCII space and trims outer whitespace.
+- `lowercase` (default `false`): applies Unicode lowercasing.
+
+`lexical.tokenize(text [, opts])` splits UTF-8 text on Unicode alphanumeric boundaries, preserving numbers such as `990` and `2026`. Options: `lowercase` (default `true`), `ascii_fold` (default `true`), `stopwords` (default `false`), `min_len` (default `1`, integer `>= 1`), and `stem` (default `false`, pure-Rust Porter English stemmer).
+
+### Measuring similarity and fuzzy matching
+
+`lexical.similarity(a, b [, opts])` computes a symmetric `[0.0, 1.0]` similarity score between two strings. `opts.method` selects the metric: `'token_dice'` (default), `'jaccard'`, `'jaro_winkler'`, `'levenshtein'` (normalized Damerau-Levenshtein), or `'char_dice'` (character trigram Dice), alongside `ascii_fold` (default `true`), `stopwords` (default `false`), `min_len` (default `1`), and `stem` (default `false`). Edit-distance metrics (`jaro_winkler` and `levenshtein`) return `1.0` when both normalized strings are empty and reject strings longer than 4,096 characters; token and trigram metrics return `0.0` when either side produces zero tokens.
+
+`lexical.fuzzy_match(query, candidates [, opts])` ranks candidate strings against `query`, returning `{ { index, score }, ... }` sorted by descending `score` and ascending 1-based `index`. Options: `method` (`'hybrid'` default = `max(jaro_winkler, token_set_ratio)` to catch both typos and partial/full name variants, plus `'jaro_winkler'`, `'levenshtein'`, `'token_dice'`, `'token_set'`), `threshold` (default `0.0`, in `[0.0, 1.0]`), `top_k` (optional integer `>= 1`), and `ascii_fold` (default `true`).
+
+### Chunking, BM25 ranking, and excerpts
+
+`lexical.chunk(text [, opts])` splits `text` along paragraph (`\n\n`), sentence, and word boundaries without cutting mid-character, returning `{}` for empty or blank text. Options: `max_chars` (default `1200`, `>= 1`), `max_words` (optional `>= 1`; mutually exclusive with `max_chars`), and `overlap` (default `0`, must satisfy `0 <= overlap < cap`).
+
+`lexical.bm25(query, docs [, opts])` ranks a contiguous `string[]` list against `query` using Okapi BM25 with Lucene-style non-negative IDF (`ln(1 + (N - df + 0.5) / (df + 0.5))`), returning `{ { index, score }, ... }` sorted by `(score desc, index asc)` for hits strictly above `min_score`. Options: `k1` (default `1.5`, `>= 0`), `b` (default `0.75`, in `[0.0, 1.0]`), `top_k` (optional `>= 1`), `min_score` (default `0.0`, `>= 0`), plus IR tokenizer options (`stopwords = true`, `ascii_fold = true`, `min_len = 2`, `stem = false`).
+
+`lexical.excerpt(query, text_or_docs [, opts])` accepts either a single string (chunked with `chunk_chars`, default `600`, and `overlap`, default `0`) or a pre-split `string[]`, ranks chunks with BM25, greedily selects top-scoring passages that fit within `max_chars` (default `4000`), and joins them in original document order using `'\n\n'` between adjacent chunks and `separator` (default `'\n\n...\n\n'`) across gaps. When the highest-scoring chunk alone exceeds `max_chars`, it is truncated cleanly at a word boundary. Also accepts the BM25 and IR tokenizer options.
+
+### TF-IDF deduplication, clustering, and keywords
+
+The corpus deduplication and keyword functions share sublinear TF (`1 + ln(tf)`) and scikit-learn smooth IDF (`1 + ln((N + 1) / (df + 1))`), ensuring identical documents even in a 2-document corpus score `1.0`, along with the IR tokenizer options (`stopwords = true`, `ascii_fold = true`, `min_len = 2`, `stem = false`):
+
+- `lexical.similar_pairs(docs [, opts])` returns `{ { i, j, score }, ... }` (`1 <= i < j <= #docs`) for every pair with TF-IDF cosine `>= threshold` (default `0.25`), sorted by `(score desc, i asc, j asc)`, optionally capped by `top_k`.
+- `lexical.cluster(docs [, opts])` runs agglomerative clustering over TF-IDF cosine similarities `>= threshold` (default `0.28`), returning `integer[][]` of 1-based sorted document indices. `opts.linkage` accepts `'complete'` (default, preventing single-linkage chaining), `'average'`, or `'single'`; `opts.include_singletons` (default `false`) includes ungrouped 1-element clusters when `true`.
+- `lexical.dedup(docs [, opts])` greedily keeps each document in first-seen order whose TF-IDF cosine similarity to all previously kept documents is `< threshold` (default `0.85`). Returns `string[]` by default, or 1-based `integer[]` indices when `return_indices = true`.
+- `lexical.keywords(input [, opts])` returns up to `top_k` (default `10`) `{ term, score }` entries sorted by `(score desc, term asc)` - scored by sublinear TF for a single `string` or mean TF-IDF across a `string[]` corpus, with optional adjacent bigrams (`bigrams = true`).
