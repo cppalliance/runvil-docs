@@ -259,7 +259,7 @@ The sandbox keeps the `io`, `os`, `package`, `coroutine`, and `debug` libraries 
 
 ### Pack preludes
 
-A Pack prelude is Lua source that a Pack the prompt declares contributes, and every section VM of that prompt installs it after the Engine globals and before any block runs. A prelude is how a declared Pack defines Lua globals of its own. The Packs that ship with Runvil lack a prelude, so this section uses a made-up third-party Pack, `acme/issue-tracker`, whose tool `issue-tracker/open` opens a ticket and whose prelude defines a `tickets` table (see [Pack preludes](12-tools.md#pack-preludes)):
+A Pack prelude is a native prelude opener or Lua source (or both) that a Pack the prompt declares contributes, and every section VM of that prompt installs it after the Engine globals and before any block runs. A prelude is how a declared Pack defines Lua globals of its own. Among the Packs that ship with Runvil, `runvil/urls` (`uses: [urls]`) installs a native prelude that defines the sealed `urls` table for RFC 3986 URL operations (see [The `urls` Pack prelude](12-tools.md#the-urls-pack-prelude)). To show how a prelude can also wrap a Pack's tools, this section uses a third-party Pack, `acme/issue-tracker`, whose tool `issue-tracker/open` opens a ticket and whose prelude defines a `tickets` table (see [Pack preludes](12-tools.md#pack-preludes)):
 
 ````markdown
 ---
@@ -315,11 +315,11 @@ A prelude that defines a reserved name fails to install, so a Pack leaves every 
 
 #### When a prelude fails
 
-All the preludes that one prompt installs share one global namespace, and a prelude that cannot install fails the run with [error code](16-limits-and-errors.md#run-error-codes) `lua_runtime`. Every such message starts with `` Pack `{pack}`: its prelude ... ``, naming the Pack that contributed the prelude. A prelude fails in these cases:
+All the preludes that one prompt installs share one global namespace, and a prelude that cannot install fails the run with [error code](16-limits-and-errors.md#run-error-codes) `lua_runtime`. Every such message starts with `` Pack `{pack}`: its ... ``, naming the Pack that contributed the prelude. A prelude fails in these cases:
 
 - It defines a global an earlier prelude already defines. The message has the form `` Pack `{pack}`: its prelude defines the global `{name}`, which Pack `{owner}`'s prelude already defines ``, naming the later Pack, the global, and the Pack that defined it first.
 - It defines a global that an Engine global or another reserved name already holds. A prelude defining `item` fails the run with a message saying the name `is reserved as an Engine global`.
-- It fails to load. The message says `its prelude failed to load`.
+- It fails to load. The message says `its prelude failed to load` for Lua source, or `its native prelude failed` when a native prelude opener fails.
 
 A prelude failure happens when the first section VM is set up, before the run issues any effect. The failure comes before every store write, tool call, and model request of the prompt, and that includes a preamble block such as `store.write('first.txt', 'x')`, which would otherwise be the first thing the prompt does. In a prompt run with `execute`, the failure happens when that prompt's own first section VM is set up: it is raised at the `execute`, as an error value of kind `lua` that a `pcall` around the `execute` catches, after everything the calling prompt did before that line.
 
@@ -1628,7 +1628,7 @@ A sealed view is a table that is itself empty and whose metatable has both `__in
 json.encode: value cannot be read (sys is sealed); copy the fields you need into a plain table
 ````
 
-The parenthesis holds the view's `__metatable` text and is left out when that is not a string. Inside a Pack prelude's function, `var` is a read-only view of this kind, so `json.encode(var)` there raises the same error with `(var is read-only)`. A table whose `__index` is something other than a table or a function counts as an ordinary table, and it encodes as its own entries.
+The parenthesis holds the view's `__metatable` text and is left out when that is not a string. Inside a Pack prelude's function, `var` is a live read-only view backed by the section's `var` data tables, so `#`, `pairs`, `next`, `table.concat`, and `json.encode(var)` read the live data while writes raise an error (see [`var` inside a prelude](12-tools.md#var-inside-a-prelude)). A table whose `__index` is something other than a table or a function counts as an ordinary table, and it encodes as its own entries.
 
 ### When `json.encode` refuses a value
 

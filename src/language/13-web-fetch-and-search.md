@@ -67,7 +67,7 @@ The web Pack's Pack id is `web`, the second segment of its fully qualified name 
 
 ### The tools are there whatever the prompt declares
 
-The web Pack lacks a prelude, so it leaves the prompt's Lua environment as it is, and you work with the web tools by tool id (see [Pack preludes](12-tools.md#pack-preludes)). Declaring `web` under `uses:` makes the Pack a required Pack for the prompt, and since the Pack lacks a prelude, the declaration leaves the prompt's Lua names as they were.
+The web Pack has tools only, so declaring `web` under `uses:` makes the Pack required for the prompt and leaves the prompt's Lua globals as they are (see [Pack preludes](12-tools.md#pack-preludes)). When your Lua also needs to parse, validate with `urls.is_public_web`, canonicalize with `urls.canonical`, deduplicate with `urls.dedup`, or resolve URLs before or after calling web tools, declare `uses: [web, urls]` to install the `urls` table from `runvil/urls` (see [The `urls` Pack prelude](12-tools.md#the-urls-pack-prelude)).
 
 You reach both web tools by id, as in `tools.call("web/search", ...)` or `tools.offer("web/fetch")`, whether or not the prompt declares the Pack, because a run receives the tools of every usable Pack the Host has, declared or not. On a Host that has the web Pack, this prompt leaves out the `uses:` key and gives the same run result as `fetch-page`:
 
@@ -171,11 +171,11 @@ The extraction label says how the text was produced, so both you and the model k
 
 ### Readability extraction
 
-For an HTML page, fetch by default returns only the main article. Readability extraction is that step: fetch extracts the main article with readability, renders it to markdown, and drops navigation, footers, and similar boilerplate, and the header reads `extraction: readability`. Extraction uses the final URL, after redirects, as the page's address.
+For an HTML page, fetch by default returns only the main article. Readability extraction is that step: fetch extracts the main article with readability, resolves relative `href` and `src` references against the cleaned final URL (or the page's first `http` or `https` `<base href>` when both the base and resolved URL fit within 2,000 characters), renders the article to markdown, and drops navigation, footers, and similar boilerplate, and the header reads `extraction: readability`.
 
-When readability extraction yields fewer than 100 bytes of article markdown after trimming whitespace, including a page where it finds no article at all, fetch converts the whole HTML page to markdown instead and the header reads `extraction: raw-html`. The threshold counts bytes, not characters. So a short page with no real article, such as `<div>short</div>`, still returns its text through the whole-page conversion.
+When the trimmed article is empty, or when the whole-page markdown is non-empty and fits within `max_chars` (measured untrimmed) while the trimmed article is fewer than 250 characters or fewer than 3,000 characters and less than one-fifth (20%) of the trimmed whole-page markdown, fetch converts the whole HTML page to markdown instead (stripping `<script>` and `<style>` elements while keeping `<noscript>`) and the header reads `extraction: raw-html`. When the trimmed article has text and the untrimmed whole-page markdown exceeds `max_chars`, fetch keeps the extracted article so truncation cannot cut the article off. So a short page or profile with little article prose, such as `<div>short</div>`, still returns its text through the whole-page conversion.
 
-Rendering an HTML page always yields a text body. If even the whole-page conversion fails, the short text from readability extraction comes back, still labelled `extraction: raw-html`, and at worst the text body is empty.
+Rendering an HTML page always yields a text body, and at worst the text body is empty when even the whole-page conversion produces no text.
 
 For a text resource that is not HTML, such as JSON, XML, or plain text, fetch skips extraction and returns the decoded body verbatim, and the header reads `extraction: plain`. [Content types and charsets](#content-types-and-charsets) lists which responses take which path.
 
@@ -732,7 +732,7 @@ The response's `Content-Type` header decides how `web/fetch` handles a page. An 
 | Any other `text/*` type | The decoded body verbatim | `plain` |
 | Any other type | A soft failure | none |
 
-A response typed `text/html` or `application/xhtml+xml` is treated as an HTML page. It comes back as the main article in markdown with `extraction: readability`, or as the whole page in markdown with `extraction: raw-html` when `raw` is `true` or the article comes to under 100 bytes. An `application/xhtml+xml` response is handled as HTML, not as XML, even though its type has a `+xml` suffix.
+A response typed `text/html` or `application/xhtml+xml` is treated as an HTML page. It comes back as the main article in markdown with `extraction: readability`, or as the whole page in markdown with `extraction: raw-html` when `raw` is `true` or readability falls back to the whole page (see [Readability extraction](#readability-extraction)). An `application/xhtml+xml` response is handled as HTML, not as XML, even though its type has a `+xml` suffix.
 
 JSON and XML responses come back as the decoded body exactly as served: fetch skips extraction, and the header reads `extraction: plain`. This covers `application/json`, `application/xml`, any `application/*` type with a `+json` or `+xml` suffix such as `application/ld+json` or `application/atom+xml`, and any `text/*` type with a JSON or XML subtype or suffix such as `text/xml`. `fetch-data` shows a JSON body served as `application/json` coming back verbatim.
 
