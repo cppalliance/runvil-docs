@@ -35,7 +35,7 @@ Two lines do the work. `uses: [web]` in the frontmatter declares that the prompt
 
 ### Tools and Packs
 
-A tool is one operation a prompt can ask for, and every tool is implemented by a Pack, the unit that supplies tools to a run (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)). Runvil's bundled tools come from its bundled Packs, such as the one with the fully qualified name `runvil/web` and the description `Search the web and fetch pages`.
+A tool is one operation a prompt can ask for, and every tool is implemented by a Pack, the unit that supplies tools or prelude helpers to a run (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)). Runvil's bundled Plugins supply four Packs: `runvil/std` for reading, writing, searching, and deleting files, `runvil/bash` for running commands in an in-process bash shell, `runvil/web` (`Search the web and fetch pages`, covered in [Web fetch and search](13-web-fetch-and-search.md#what-the-web-pack-gives-a-prompt)), and `runvil/urls` for RFC 3986 URL operations in Lua (see [File and shell Packs](#file-and-shell-packs) and [The `urls` Pack prelude](#the-urls-pack-prelude)). Every Host also builds in `runvil/user` and `runvil/subagents`.
 
 Every Pack is named by a Pack id, and every tool is named by a tool id. Each tool has three things, all set by the Pack that implements it:
 
@@ -2738,7 +2738,7 @@ Each run message ends with the prompt file and the line of the call that failed,
 
 After this section you can use the globals a Pack's prelude installs, and you know the rules a prelude follows and the errors it can raise.
 
-A [Pack prelude](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals) is Lua source that a Pack ships and that reaches the prompt's run, where it defines global names the prompt's Lua uses. The Packs that ship with Runvil lack a prelude, so this section uses a made-up third-party Pack. Suppose a Host has the Pack `acme/issue-tracker`, whose Pack id is `issue-tracker` and whose tool `issue-tracker/open` opens a ticket with the `title` it is given and answers with the new ticket's id. This is its prelude:
+A [Pack prelude](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals) is a native prelude opener or Lua source (or both) that a Pack ships and that reaches the prompt's run, where it defines global names the prompt's Lua uses. Among the Packs that ship with Runvil, `runvil/urls` installs a native prelude defining the `urls` table (covered in [The `urls` Pack prelude](#the-urls-pack-prelude)). To see how a Lua-source prelude wraps a Pack's own tools, suppose a Host has the third-party Pack `acme/issue-tracker`, whose Pack id is `issue-tracker` and whose tool `issue-tracker/open` opens a ticket with the `title` it is given and answers with the new ticket's id. This is its prelude:
 
 ````lua
 local pack = ...
@@ -2824,7 +2824,7 @@ At a prelude's top level, `...` holds the Pack's id, the second segment of its f
 
 This lets a prelude's functions build their own Pack's tool ids without spelling the Pack id out. The `issue-tracker` prelude above uses this pattern: its `tools.call(pack .. "/open", { title = title })` reaches `issue-tracker/open`.
 
-A prelude must be Lua source text, because the Engine loads every prelude in text mode.
+A Pack can ship a native prelude opener (such as `runvil/urls`), Lua source text, or both. When a Pack supplies both, the native opener runs first on the prelude's environment table and the Lua source runs second in that same environment with `...` set to the Pack's id. Lua source preludes must be plain source text, because the Engine loads them in text mode.
 
 ### Which prelude values become globals
 
@@ -2899,7 +2899,7 @@ A prelude may capture `store`, or one of its functions, while it loads, and call
 
 ### `var` inside a prelude
 
-Inside a prelude and its functions, [`var`](05-lua-environment.md#keeping-state-in-var) is a read-only view at every depth that reads the section's current `var` values on each access. When `var.mode` is `fast`, a helper that reads `var.mode` gets `fast`. Inside a prelude, `getmetatable` on `var`, or on any table reached through it, returns the string `var is read-only`, never the guarded table.
+Inside a prelude and its functions, [`var`](05-lua-environment.md#keeping-state-in-var) is a read-only view at every depth that reads the section's current `var` values on each access. When `var.mode` is `fast`, a helper that reads `var.mode` gets `fast`, and `#`, `pairs`, `next`, `table.concat`, and `json.encode(var)` read the live `var` data the same way. Inside a prelude, `getmetatable` on `var`, or on any table reached through it, returns the string `var is read-only`, never the guarded table.
 
 Assigning into `var` at any depth from prelude code raises a Lua error that names the key and the path being written, and your code can catch it with `pcall`. With `var.mode` set, a helper that runs `var.mode = 'slow'` raises an error naming `var is read-only` and `'mode'`. Writing a string key raises:
 
@@ -2921,7 +2921,7 @@ Either way, section setup fails with a message that names the Pack and the Lua m
 Pack `{pack}`: its prelude failed to load: {head}. A prelude only defines functions; it must not call tools or the store while loading.
 ````
 
-The Lua stack traceback follows on the next lines when there is one, and this is the message the model sees. Lua errors and tracebacks raised by prelude code, including load failures and errors from prelude functions that a block calls later, name the prelude by its Pack's id, as `pack:{pack}`. A load failure's traceback names the failing line inside the prelude as `pack:{pack}:{line}:`, so a prelude whose second line raises an error fails with a message that starts `` Pack `{pack}`: its prelude failed to load: ``, includes the raised error, and has a traceback naming `pack:{pack}:2:`.
+The Lua stack traceback follows on the next lines when there is one, and this is the message the model sees. When a Pack's native prelude opener fails while installing, section setup fails with the same `lua_runtime` code and `` Pack `{pack}`: its native prelude failed: {message} ``. Lua errors and tracebacks raised by Lua-source prelude code, including load failures and errors from prelude functions that a block calls later, name the prelude by its Pack's id, as `pack:{pack}`. A load failure's traceback names the failing line inside the prelude as `pack:{pack}:{line}:`, so a prelude whose second line raises an error fails with a message that starts `` Pack `{pack}`: its prelude failed to load: ``, includes the raised error, and has a traceback naming `pack:{pack}:2:`.
 
 #### Calling a tool while loading
 
@@ -2966,3 +2966,196 @@ The reserved names hold in every section:
 A prelude global may share its name with a tool's wire name, such as `web_fetch`, or with the name of a model role, such as `strong`, because tools and model roles leave the global names alone. A prelude that runs `web_fetch = 'mine'` installs, and so does one that runs `strong = 'mine'`, so a block reads either global as `mine`.
 
 Every global a prelude defines must be named by a valid UTF-8 string. In the last row of the table, `{key}` reads `a key of type {type}`, such as `a key of type integer`, or `a string key that is not valid UTF-8`.
+
+## File and shell Packs
+
+After this section you can declare and call the file tools of `runvil/std` and the in-process bash shell of `runvil/bash`.
+
+````markdown
+---
+name: write-and-read
+description: Writes a file to the run's files and reads it back.
+runvil: 0
+uses: [std]
+---
+
+## Work
+
+```lua
+tools.call('std/write', { path = '/notes/hello.txt', contents = 'Hello, files.\n' })
+return tools.call('std/read', { path = '/notes/hello.txt' })
+```
+````
+
+On a Host that loads the `std` Plugin, the run result is:
+
+````text
+Hello, files.
+````
+
+Both `runvil/std` (`uses: [std]`) and `runvil/bash` (`uses: [bash]`) operate on the run's files, separate from the in-memory `store` (see [Tools and the store](09-the-store.md#tools-and-the-store)), and every filesystem operation goes through the Host so the run's policy applies and the run log records each read and write. Both Packs contribute tools only and return trusted output (`ToolOutput::trusted`) on success. When a model calls one of their tools inside `models.loop` and an argument or domain check fails, the Pack returns the failure message as plain trusted text so the model can recover; when your Lua calls the tool with `tools.call`, hard argument and domain failures raise an error value of kind `tool` (`tool_invalid_arguments` for invalid arguments).
+
+### File tools in the `std` Pack
+
+The `std` Plugin inserts `runvil/std`, which contributes seven catalog tools. Each tool's wire name matches Cursor's name for the counterpart tool except `ListDir`, which is this Pack's own:
+
+| Tool id | Wire name | Changes files | Arguments and behavior |
+|---|---|---|---|
+| `std/read` | `Read` | `false` | Required `path`; optional `offset` (`1` is the first line, `0` reads as `1`, negative values count back from the end with `-1` as the last line) and `limit` (`>= 1`). Reads text files and converts `.pdf` files to Markdown, numbering every 10th line with a 6-wide `LINE_NUMBER\|` prefix and marking omitted slices with `... N lines not shown ...`. Returns `File is empty.` on an empty file, refuses directories, binary files, and files over 16 MiB, and returns a soft notice with the file's byte size when the selected window exceeds 100,000 raw characters. |
+| `std/write` | `Write` | `true` | Required `path` and `contents` (at most 16 MiB). Creates missing parent directories, writes `contents` as the whole file, and returns `Wrote N byte(s).`. |
+| `std/replace` | `StrReplace` | `true` | Required `path`, non-empty `old_string`, and `new_string` (distinct from `old_string`); optional `replace_all` (default `false`). Edits UTF-8 files up to 16 MiB whose result also stays within 16 MiB. With `replace_all = false`, `old_string` must occur at a single non-overlapping position; with `replace_all = true`, replaces one or more non-overlapping occurrences from the start of the file and returns `Made N replacement(s).`. |
+| `std/rm` | `Delete` | `true` | Required `path`. Deletes a file or symbolic link (leaving a link's target in place) and refuses directories and missing paths. |
+| `std/glob` | `Glob` | `false` | Required `glob_pattern` (`*` and whole-segment `**`, up to 1,024 bytes); optional `target_directory` (default `/`). Walks depth-first in path order, skips `.git` and entries with control characters, stops at 15,000 bytes with a truncation note, and returns `No files matched.` when nothing matches. |
+| `std/grep` | `Grep` | `false` | Required `pattern` (Rust regex without look-around or back-references); optional `path` (default `/`), `glob`, `output_mode` (`content`, `files_with_matches`, or `count`, default `content`), `-B`, `-A`, `-C`, `-i`, `type` (`js`, `ts`, `py`, `rust`, `go`, `java`, `c`, `cpp`, `cs`, `rb`, `php`, `md`, `json`, `yaml`, `toml`, `html`), `head_limit` (`>= 0`, where `0` or omitted means unlimited), `offset` (default `0`), `multiline` (default `false`), and `literal` (default `false`, matching plain text). Searches in path order across at most 100,000 files (`<= 16 MiB` each), skips `.git`, binary files, symbolic links below `path`, and unreadable entries (reporting skip counts), and caps output lines at 15,000 bytes. |
+| `std/dir` | `ListDir` | `false` | Required `target_directory`; optional `ignore_globs` (`string[]`). Walks breadth-first in byte order, appends `/` to directories, indents nested entries by two spaces, skips `.git`, lists symbolic links without entering them, and caps output lines at 15,000 bytes. |
+
+Every `std` tool refuses undeclared argument keys by name, except `std/grep`, which also accepts `"-n": true` (or `null`) because line numbers are always shown in `content` mode. Because `std/write`, `std/replace`, and `std/rm` set `changes_files`, `models.loop` runs each call to one of them alone and in the order the model listed them (see [Calls that run alone](#calls-that-run-alone)).
+
+### Running commands with the `bash` Pack
+
+The `bashkit` Plugin inserts `runvil/bash`, whose single tool `bash/shell` has the wire name `Shell`:
+
+````markdown
+---
+name: shell-echo
+description: Runs one command in the in-process bash shell.
+runvil: 0
+uses: [bash]
+---
+
+## Run
+
+```lua
+return tools.call('bash/shell', { command = 'printf "hi\n"' })
+```
+````
+
+On a Host that loads the `bashkit` Plugin, the run result is:
+
+````text
+Exit code: 0
+
+Command output:
+
+```
+hi
+```
+````
+
+`bash/shell` accepts required `command`, optional `working_directory` (default `/`; a failed directory change returns a non-zero exit code before `command` runs), optional integer `block_until_ms` (`>= 1`, defaulting to 30,000 ms and clamped to 30,000 ms), and optional `description`, and refuses unknown keys. Each call starts a fresh in-process `bashkit` interpreter at `/` whose commands are built-in bash commands running inside the Host process, so shell variables, functions, and `cd` changes last only for that call; chain dependent steps with `&&` in one command. File reads and changes go through the run's files (up to 16 MiB per read, write, or append; files show mode `644` and directories `755`, so run scripts with `bash script.sh`; writes under `/dev/` are refused while `> /dev/null` discards output). `bash/shell` sets `changes_files`, so multiple `Shell` calls in one model reply run sequentially. Non-zero exit codes still return ordinary trusted output with `Exit code: <N>`, and combined `stdout` and `stderr` past 20,000 characters keeps the first 10,000 and last 10,000 characters around an omission line, whereas a command that exceeds its time limit fails the call.
+
+## The `urls` Pack prelude
+
+After this section you can declare `uses: [urls]` and use the eight functions on the `urls` global table to parse, serialize, validate, check public web safety, normalize, canonicalize, deduplicate, and resolve RFC 3986 URLs in Lua.
+
+````markdown
+---
+name: clean-links
+description: Canonicalizes and filters untrusted URLs in Lua.
+runvil: 0
+uses: [urls]
+---
+
+## Clean
+
+```lua
+local raw = {
+  'HTTPS://WWW.Example.org:443/report?utm_source=feed&id=42#top',
+  'https://www.example.org/report?id=42&fbclid=abc',
+  'http://169.254.169.254/latest/meta-data/',
+}
+local kept = urls.dedup(raw, { canonicalize = true, drop_invalid = true, public_only = true })
+return table.concat(kept, '\n')
+```
+````
+
+On a Host that loads the `urls` Plugin, the run result is:
+
+````text
+https://www.example.org/report?id=42
+````
+
+The `urls` Plugin inserts one Pack, `runvil/urls`, whose Pack id is `urls`. Its catalog tool list is empty (`#tools.packs.get('urls').tools == 0`), and its native prelude installs the sealed read-only global table `urls` in every section entry of each prompt that declares `uses: [urls]` (or `uses: [runvil/urls]`). Every call on `urls` runs synchronously in memory on the string or table you pass.
+
+Wrong argument types, non-UTF-8 strings, holes or non-integer keys in sequence arguments, and unknown keys in input or option tables raise a `lua_runtime` error, and `urls.serialize` raises when a parts table cannot form a valid RFC 3986 URI or relative reference. Invalid URL syntax or policy rejections in `parse`, `validate`, `is_public_web`, `normalize`, `canonical`, `dedup`, and `resolve` return a Lua failure pair (`nil, err` or `false, err`) instead of raising, so scripts and adhoc tool handlers can check model-supplied or scraped URLs without `pcall`:
+
+| Function | Returns | Behavior |
+|---|---|---|
+| `urls.parse(input)` | `table` or `nil, err` | Parses an RFC 3986 URI or relative reference into a plain Lua table |
+| `urls.serialize(parts)` | `string` | Serializes a plain URL parts table into an RFC 3986 URI or relative reference; raises on invalid fields or combinations |
+| `urls.validate(input)` | `true` or `false, err` | Checks whether `input` is a syntactically valid RFC 3986 URI or relative reference |
+| `urls.is_public_web(input)` | `true` or `false, err` | Checks without network I/O that `input` is a syntactically valid public `http` or `https` web URL |
+| `urls.normalize(input)` | `string` or `nil, err` | Applies lossless RFC 3986 section 6.2.2 syntax-based normalization, keeping explicit ports |
+| `urls.canonical(input)` | `string` or `nil, err` | Canonicalizes a URI or relative reference for comparison and citation hygiene |
+| `urls.dedup(list [, opts])` | `string[]` or `nil, err` | Deduplicates a contiguous list of URL strings in first-seen order |
+| `urls.resolve(base, ref)` | `string` or `nil, err` | Resolves an RFC 3986 relative or absolute reference against an absolute base URI |
+
+### Parsing and serializing URLs
+
+`urls.parse(input)` parses an RFC 3986 URI or relative reference into a plain writable Lua table, or returns `nil, err` naming the byte offset when `input` fails RFC 3986 parsing:
+
+````lua
+local u = assert(urls.parse('https://Example.COM:8443/a/b?tag=one&flag#sec'))
+u.port = nil
+u.params[#u.params + 1] = { key = 'page', value = '2' }
+return urls.serialize(u)
+````
+
+This returns `https://Example.COM/a/b?tag=one&flag&page=2` (`urls.parse` lowercases `scheme` and preserves `host` case until `urls.normalize` or `urls.canonical` normalizes it). A parsed table uses up to nine keys, omitting absent optional fields, and `urls.serialize(parts)` accepts the exact same keys while rejecting any unknown key:
+
+- `scheme` (`string`, optional): lowercased ASCII scheme, such as `'https'`.
+- `username` (`string`, optional): percent-decoded userinfo before the first `:`.
+- `password` (`string`, optional): percent-decoded userinfo after the first `:`.
+- `host` (`string`, optional): percent-decoded registered name, IPv4 literal, or bracketed IPv6 or IPvFuture literal such as `'[::1]'`.
+- `port` (`integer`, optional): whole number in `0..=65535`.
+- `path_absolute` (`boolean`, optional in `urls.serialize`): `true` when the encoded path starts with `/`; when omitted in `urls.serialize`, defaults to `true` when `host` is present and `segments` is non-empty, and `false` otherwise.
+- `segments` (contiguous `1..N` list of `string`, optional in `urls.serialize`): percent-decoded path segments after stripping any leading `./` or `/./` syntax shield.
+- `params` (contiguous `1..N` list of `{ key = string, value = string? }`, optional): percent-decoded query parameters (`+` and space handled symmetrically); omitted when `?` is absent, and `{ { key = '' } }` for a bare trailing `?`.
+- `fragment` (`string`, optional): percent-decoded fragment without `#`.
+
+`urls.serialize(parts)` writes uppercase percent-escapes, shields relative paths whose first segment contains `:` or starts with empty segments (`./` or `/./`) so the output reparses identically, and raises a `lua_runtime` error starting with `urls.serialize:` when a field has the wrong type, a sequence has a hole, an unknown key is present, or component combinations violate RFC 3986 (such as userinfo or port without a `host`).
+
+### Validating URLs and checking public web URLs
+
+`urls.validate(input)` checks whether `input` is any valid RFC 3986 URI or relative reference (such as `'https://example.com/a'`, `'/docs/intro'`, or `'mailto:ops@example.com'`), returning `true` when valid or `false, err` when invalid.
+
+`urls.is_public_web(input)` enforces a stricter pure-syntax admission check for external web links and citations without performing DNS lookups or network requests, returning `true` or `false, reason`. To pass `urls.is_public_web`, `input` must satisfy every rule below in order:
+
+- Length of at most 2,048 Unicode characters (`URL exceeds 2048 characters`).
+- Valid RFC 3986 syntax (`invalid URL at byte N: ...`).
+- Scheme `http` or `https`, matched ASCII case-insensitively (`scheme must be http or https`).
+- Non-empty authority host with omitted userinfo (`URL must have a host` or `URL must not contain userinfo credentials`).
+- Port omitted, empty, `80`, or `443` (`port must be 80 or 443`).
+- Registered-name host rather than an IPv4, IPv6, or IPvFuture literal, checked both before and after RFC 3986 unreserved percent-decoding and ASCII lowercasing so percent-encoded bypasses such as `%30%78%37%66%30%30%30%30%30%31` or `%6c%6f%63%61%6c%68%6f%73%74` are decoded before inspection (`IP-literal hosts are not allowed`).
+- Valid ASCII LDH DNS domain of at most 253 bytes (after stripping an optional trailing root dot), split into at least two labels of 1 to 63 characters each from `[a-z0-9-]` with neither leading nor trailing `-`, whose final label is neither all-digit nor `0x`/`0X` hex (rejecting WHATWG decimal, octal, hexadecimal, and shorthand IPv4 hosts), and whose top-level domain is outside the reserved and internal set `localhost`, `local`, `internal`, `intranet`, `lan`, `corp`, `home`, `localdomain`, `onion`, `invalid`, `test`, `example`, `arpa`, and `.home.arpa` (`host is not a valid DNS domain`, `host must be a multi-label public domain`, or `reserved or internal domain is not allowed`). Punycode labels (`xn--...`) and numeric non-final labels (`https://www.163.com/news`) pass normally.
+
+Because `urls.is_public_web` runs in memory with zero I/O, it pairs naturally with `tools.adhoc` citation recorders (returning an error string to the model when a submitted source URL is internal or malformed) and pre-filters candidate links before calling `web/fetch`, which additionally enforces `https` and checks resolved DNS addresses at connect time (see [URL admission rules](13-web-fetch-and-search.md#url-admission-rules)).
+
+### Normalizing, canonicalizing, and deduplicating URLs
+
+`urls.normalize(input)` applies lossless RFC 3986 section 6.2.2 syntax-based normalization and returns the normalized string or `nil, err`: it lowercases the scheme and ASCII host, decodes unreserved percent-escapes (`%7e` becomes `~`), uppercases remaining percent-escapes (`%2f` becomes `%2F`), compresses IPv6 literals, and resolves `.` and `..` path segments while keeping `#fragment`, query parameters, and explicit ports such as `:80` and `:443` intact.
+
+`urls.canonical(input)` prepares a URI or relative reference for comparison, citation hygiene, and deduplication, returning the canonical string or `nil, err`:
+
+1. Applies RFC 3986 section 6.2.2 syntax-based normalization.
+2. Strips any `#fragment`.
+3. Strips default ports on `http` (`:80`) and `https` (`:443`), keeping non-default ports (such as `http://example.org:8080/` or `http://example.org:443/x`) and ports on other schemes.
+4. Normalizes an empty path on an `http` or `https` URL with an authority to `/` (`https://example.org` becomes `https://example.org/`).
+5. Strips unambiguous tracking query parameters matched ASCII case-insensitively (including percent-encoded unreserved names after normalization) - every `utm_*` parameter plus `fbclid`, `gclid`, `srsltid`, `msclkid`, `yclid`, `igshid`, `igsh`, `gbraid`, `wbraid`, `twclid`, `ttclid`, `li_fat_id`, `_hsenc`, `_hsmi`, `mkt_tok`, `mc_cid`, and `mc_eid` - along with empty `&` segments, omitting `?` when every query parameter is removed.
+
+`urls.dedup(list [, opts])` deduplicates a contiguous `1..N` list of URL strings in a single pass, returning a marked array of unique normalized or canonicalized strings in first-seen order, or `nil, err`:
+
+- When `opts` is omitted or `nil`, `urls.dedup` uses `{ canonicalize = true, drop_invalid = false, public_only = false }`.
+- Passing a boolean `opts` sets `canonicalize` (`urls.dedup(list, false)` deduplicates using lossless `urls.normalize` so distinct `#fragment` targets or explicit default ports stay separate).
+- Passing a table `opts` accepts any subset of three boolean fields (unknown keys raise `lua_runtime`): `canonicalize` (default `true`), `drop_invalid` (default `false`), and `public_only` (default `false`, requiring each entry to pass `urls.is_public_web`).
+- When `drop_invalid` is `false`, the first malformed or (under `public_only = true`) non-public entry returns `nil` and `'invalid URL at index N: ...'` or `'non-public URL at index N: ...'` using 1-based index `N`. When `drop_invalid` is `true`, malformed and disallowed entries are skipped and all surviving unique URLs come back in order.
+
+### Resolving relative URLs
+
+`urls.resolve(base, ref)` resolves an RFC 3986 relative or absolute reference `ref` against an absolute hierarchical `base` URI under RFC 3986 section 5.2 (stripping any `#fragment` on `base`) and returns the resolved URI string, or `nil, err` when `base` is not a valid absolute URI, `ref` is not a valid URI-reference, or `base` cannot resolve relative paths (such as an opaque `mailto:` URI):
+
+````lua
+return assert(urls.resolve('https://example.org/docs/v1/guide.html#intro', '../api/index.html?lang=en'))
+````
+
+This returns `https://example.org/docs/api/index.html?lang=en`. When `ref` is already an absolute URI, `urls.resolve` returns its normalized target directly.
