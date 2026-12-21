@@ -69,7 +69,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `handle.thinking` | field | `true` for `thinking: true`, `false` for `thinking: false`, `nil` when the role leaves `thinking` out | [Model handles](10-models.md#model-handles) |
 | `io` | not loaded | Never loaded; no file or stream I/O | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `ipairs` | function | Walks an array table in order | [The sandbox](05-lua-environment.md#the-sandbox) |
-| `item` | global | The member a fanout arm runs for, or a task's `item` seed | [What an arm sees](14-fanout.md#what-an-arm-sees) |
+| `item` | global | Read-only member a fanout arm runs for, or a task's `item` seed, across every section of the task chain | [What an arm sees](14-fanout.md#what-an-arm-sees) |
 | `json` | global | Table of JSON helpers: `encode`, `encode_lines`, `decode`, `decode_lines`, `null`, `array` | [Encoding and decoding JSON with `json`](05-lua-environment.md#encoding-and-decoding-json-with-json) |
 | `json.array` | function | Marks a table as a list, or returns a new empty one, so an empty list encodes as `[]` | [Keeping empty lists with `json.array`](05-lua-environment.md#keeping-empty-lists-with-jsonarray) |
 | `json.decode` | function | Returns the Lua value of one JSON document; lists come back marked, nulls as `json.null` | [Decoding JSON text with `json.decode`](05-lua-environment.md#decoding-json-text-with-jsondecode) |
@@ -185,7 +185,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `string.format` | function | Builds text from a format string; `%s` gives a table or a function as its name alone, and `%p` raises | [The `string` library](05-lua-environment.md#the-string-library) |
 | `sys` | global | Read-only table of run facts | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.id` | field | Current section entry id, such as `0.0` in the first section the run enters | [Section entry ids](05-lua-environment.md#section-entry-ids) |
-| `sys.index` | field | An arm's 1-based position in collection order, or a task's `index` seed | [What an arm sees](14-fanout.md#what-an-arm-sees) |
+| `sys.index` | field | An arm's 1-based position in collection order, or a task's `index` seed, across every section of the task chain | [What an arm sees](14-fanout.md#what-an-arm-sees) |
 | `sys.model` | field | Name part of the current model's model id, such as `fast` for `gateway/fast`, readable after the section entry's first tool call | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.section_count` | field | Number of top-level sections in the prompt the section belongs to, counting a preamble that holds a `lua` fence | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.section_name` | field | Running section's name; the empty string in the preamble | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
@@ -211,7 +211,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `tasks.spawn` | function | Starts a section as a task, returns handle `{ task = id }` at once | [Starting a task with `tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) |
 | `tasks.spawn (args)` | option | Table of named fields or a string that becomes the task's `args`, a string as `args.text` | [Starting a task with `tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) |
 | `tasks.spawn (index)` | option | Integer of 0 or more that becomes the task's `sys.index` | [Starting a task with `tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) |
-| `tasks.spawn (item)` | option | JSON data that becomes the task's `item` and `{{ item }}` seed | [Starting a task with `tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) |
+| `tasks.spawn (item)` | option | JSON data that becomes the task's read-only `item` and `{{ item }}` / `{{ item.key }}` seed | [Starting a task with `tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) |
 | `tasks.status` | function | Returns a task's status as a plain table | [Checking on a task with `tasks.status`, `tasks.ready`, and `tasks.note`](15-tasks.md#checking-on-a-task-with-tasksstatus-tasksready-and-tasksnote) |
 | `tonumber` | function | Turns a value such as a numeric string into a number | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `tool.description` | field | The tool's description: the catalog text, or an adhoc tool's `description` attr | [Tool objects, Pack objects, and `tools.packs`](12-tools.md#tool-objects-pack-objects-and-toolspacks) |
@@ -261,6 +261,7 @@ Each form goes in a section's prose and takes effect when a Lua block reads `pro
 | `{{ args }}` | The whole arguments object as compact JSON with its keys sorted | [Inserting arguments with `args`](07-substitution.md#inserting-arguments-with-args) |
 | `{{ args.key }}` | One field of the arguments, at any depth, with a list or an object as compact JSON | [Inserting arguments with `args`](07-substitution.md#inserting-arguments-with-args) |
 | `{{ item }}` | The item seeded into a fanout arm or a task, rendered by its type | [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item) |
+| `{{ item.key }}` | One field of a table item, at any depth, with a list or an object as compact JSON | [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item) |
 | `{{ name }}` | The whole value of the Lua global by that name in the section entry | [Inserting Lua globals by bare name](07-substitution.md#inserting-lua-globals-by-bare-name) |
 | `{{ path }}` | A live value from the run, named by the trimmed path | [Placeholders in prose](07-substitution.md#placeholders-in-prose) |
 | `{{ prose }}` | Rejected as recursive, so the `prose` read fails with substitution kind `Serialize` | [Substitution error kinds](07-substitution.md#substitution-error-kinds) |
@@ -352,10 +353,9 @@ A `{{ }}` placeholder that fails names one of these substitution kinds in its me
 | --- | --- | --- | --- |
 | `BadPath` | substitution kind | `{{ var }}` or `{{ sys }}` written with no key | [Substitution error kinds](07-substitution.md#substitution-error-kinds) |
 | `EmptySegment` | substitution kind | an empty or space-padded path segment, as in `{{ var. }}` or `{{ }}` | [Substitution error kinds](07-substitution.md#substitution-error-kinds) |
-| `MissingKey` | substitution kind | an absent key under `var`, `sys`, `args`, or a global, as in `{{ sys.bogus }}`, or a path that continues past a scalar or aims at an array element | [Inserting `var` and `sys` values](07-substitution.md#inserting-var-and-sys-values) |
-| `NilItem` | substitution kind | `{{ item }}` where no item is seeded, such as in a walked section | [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item) |
-| `NotATable` | substitution kind | a dotted path after `item`, as in `{{ item.x }}` | [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item) |
-| `NullValue` | substitution kind | a path that lands on JSON null, under every root except `item` | [Substitution error kinds](07-substitution.md#substitution-error-kinds) |
+| `MissingKey` | substitution kind | an absent key under `var`, `sys`, `args`, `item`, or a global, as in `{{ sys.bogus }}`, or a path that continues past a scalar or aims at an array element | [Inserting `var` and `sys` values](07-substitution.md#inserting-var-and-sys-values) |
+| `NilItem` | substitution kind | `{{ item }}` or `{{ item.key }}` where no item is seeded, such as in a walked section or a called chain | [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item) |
+| `NullValue` | substitution kind | a path that lands on JSON null, under every root except a bare `{{ item }}` | [Substitution error kinds](07-substitution.md#substitution-error-kinds) |
 | `Serialize` | substitution kind | a bare global that is not JSON data, and `{{ prose }}` | [Inserting Lua globals by bare name](07-substitution.md#inserting-lua-globals-by-bare-name) |
 | `Unclosed` | substitution kind | a `{{` with no `}}` anywhere later in the prose | [Substitution error kinds](07-substitution.md#substitution-error-kinds) |
 | `UnknownNamespace` | substitution kind | a first segment, other than a root, whose global reads as nil, as in `{{ ghost }}` | [Inserting Lua globals by bare name](07-substitution.md#inserting-lua-globals-by-bare-name) |
