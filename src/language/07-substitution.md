@@ -45,7 +45,7 @@ The first segment of a path names where the value comes from. That segment is th
 | Placeholder | Inserts |
 |---|---|
 | `{{ args }}`, `{{ args.field }}` | The arguments, whole or one field |
-| `{{ item }}` | The item seeded into a fanout arm or a task |
+| `{{ item }}`, `{{ item.field }}` | The item seeded into a fanout arm or a task, whole or one field |
 | `{{ var.key }}` | A value in `var` |
 | `{{ sys.key }}` | A field of `sys` |
 | `{{ name }}`, `{{ name.field }}` | A section-local Lua global, whole or one field |
@@ -218,13 +218,13 @@ The run result is:
 Hello Ada.
 ````
 
-This works the same under `var`, `sys`, and `args`. A path with an empty or space-padded segment fails with substitution kind `EmptySegment`, which covers a trailing dot, two dots in a row, and a space next to a dot, as in `{{ var. }}`, `{{ var..x }}`, `{{ var. .x }}`, `{{ var.x. }}`, and `{{ var. .x .y }}`.
+This works the same under `var`, `sys`, `args`, and `item`. A path with an empty or space-padded segment fails with substitution kind `EmptySegment`, which covers a trailing dot, two dots in a row, and a space next to a dot, as in `{{ var. }}`, `{{ var..x }}`, `{{ var. .x }}`, `{{ var.x. }}`, and `{{ var. .x .y }}`.
 
 Every segment matches exactly, case included. Only the lowercase roots `args`, `item`, `var`, and `sys` are built in, so any other spelling of the first segment is read as a global name, and each key after it must match the table's spelling exactly. A key that itself contains a dot cannot be reached by a path, because every dot starts a new segment before any lookup, so copy such a value to a plain key in Lua first and reference that key.
 
 ### Whole values and keys
 
-`{{ args }}`, `{{ item }}`, and a bare global name can each render a whole value, and a bare global with no key renders its whole value as JSON. `var` and `sys` always need a key, so `{{ var }}` and `{{ sys }}` each fail with substitution kind `BadPath`.
+`{{ args }}`, `{{ item }}`, and a bare global name can each render a whole value or take a key path, and a bare global with no key renders its whole value as JSON. `var` and `sys` always need a key, so `{{ var }}` and `{{ sys }}` each fail with substitution kind `BadPath`.
 
 ### Computing values in Lua
 
@@ -728,35 +728,50 @@ In a keyed collection (see [Collections and member order](14-fanout.md#collectio
 
 ### Where an item is seeded
 
-`{{ item }}` works only where an item is seeded: the first section a fanout arm enters, or the first section of a task started with an `item` option. A spawned chain's first section consumes its seeds, so the item is nil in every later section that chain enters and in any other chain. Each fanout arm is spawned the same way as a task, with the arm's member as its `item`. To seed a task, pass `item` in the options of [`tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn):
+`{{ item }}` and `{{ item.key }}` work wherever an item is seeded: every section that a fanout arm or a task started with an `item` option enters on its own task chain, across initial entry, fall-through, and `jump` alike. A chain started with `call` or `execute` has no item (`item` is nil), even when started from inside an arm or a task, and when that call returns, the task chain still keeps its own `item`. Each fanout arm is spawned the same way as a task, with the arm's member as its `item`. To seed a task, pass `item` in the options of [`tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn):
 
 ````lua
 tasks.spawn('../Child', { item = 'alpha' })
 ````
 
-In the first section of that task, `{{ item }}` renders `alpha`. The `item` option is converted to JSON and seeded into the chain's first section, where it also becomes the chain's `item` global, and it renders by the same rule as in a fanout arm, because every seeded item uses one rendering rule.
+In every section of that task chain, `{{ item }}` renders `alpha`. The `item` option is converted to JSON and seeded onto the task chain, where it also becomes the chain's read-only `item` global, and it renders by the same rule as in a fanout arm, because every seeded item uses one rendering rule.
 
-Prose in a library that an arm loads with [`require`](03-blocks-and-prose.md#sharing-code-with-require) can use `{{ item }}` too, and it renders that arm's item, because a section's own prose and the prose of the libraries it loads share one `item`. So when the arm for `'alpha'` runs `require '/house_style'`, whose prose reads `Plain words for {{ item }}.`, the library yields `Plain words for alpha.` A `{{ item }}` placeholder in a subsection's prose, such as `Do work on {{ item }}.` in a `Worker` body, loads without any parse error.
+Prose in a library that an arm loads with [`require`](03-blocks-and-prose.md#sharing-code-with-require) can use `{{ item }}` and `{{ item.key }}` too, and it renders that arm's item, because a section's own prose and the prose of the libraries it loads share one `item`. So when the arm for `'alpha'` runs `require '/house_style'`, whose prose reads `Plain words for {{ item }}.`, the library yields `Plain words for alpha.` A `{{ item }}` placeholder in a subsection's prose, such as `Do work on {{ item }}.` in a `Worker` body, loads without any parse error.
 
 ### Fields of a table item
 
-A dotted path into `item`, `{{ item.key }}`, always fails with substitution kind `NotATable` and the message `item takes no key path; {{ item }} renders the whole item`, so `{{ item.x }}` with the item `text` fails with that message. It fails the same way whatever type the item really has and whether or not an item is set, because the dotted path is refused before the item's value, or whether one is set, is checked. To show one field of a table member, copy it to a global in the section's Lua and reference that global:
+When `item` is a table of named fields, `{{ item.key }}` inserts one field, and a longer dotted path walks into nested objects one key per segment, by the same rules [`{{ args.key }}`](#fields-at-any-depth) follows:
 
 ````markdown
-### Worker
+---
+name: item_fields
+description: Reads fields of a table member at any depth
+runvil: 0
+---
+
+## Parent
 
 ```lua
-title = item.title
+local r = tasks.fanout('Worker', { { title = 'First', meta = { tag = 'v1' } } })
+return r[1].text
 ```
 
-Title: {{ title }}
+### Worker
+
+Title: {{ item.title }} ({{ item.meta.tag }}) from {{ item }}.
 
 ```lua
 return prose
 ```
 ````
 
-The seeded item is the Lua global `item`, and a placeholder rooted at an ordinary global name such as `title` reads that section-local global. As the worker section for a collection of tables with a `title` field, each arm renders `Title: ` followed by its own member's title.
+The run result is:
+
+````text
+Title: First (v1) from {"meta":{"tag":"v1"},"title":"First"}.
+````
+
+In a keyed collection (see [Collections and member order](14-fanout.md#collections-and-member-order)), where each member arrives as a pair table `{ key, value }`, `{{ item.key }}` and `{{ item.value }}` insert the pair's key and value directly. A dotted `item` path whose key is absent, that continues past a string, number, or boolean (including when `item` itself is a string, number, boolean, or list), or that aims at a list element fails with substitution kind `MissingKey` and `missing {{ {path} }}`. A dotted path under `item` that lands on JSON null fails with substitution kind `NullValue` and `missing {{ {path} }}`, while bare `{{ item }}` over a JSON null item renders `null`. Like `args`, `{{ item }}` and `{{ item.key }}` read the chain's seeded item rather than a Lua local, and the `item` global itself is read-only.
 
 ### Reading an item outside an arm or task
 
@@ -776,7 +791,7 @@ return prose
 ```
 ````
 
-The run fails with an error containing `{{ item }} is nil`. Reading `{{ item }}` where no item is seeded, such as in a walked section like this one, in a section entered through `call`, or in a later section the same chain enters, fails with substitution kind `NilItem` and the message `{{ item }} is nil (no item is seeded into this section)`. The read of `prose` raises it as an ordinary Lua error, so left uncaught in a walked section it ends the run with [error code](16-limits-and-errors.md#run-error-codes) `substitution`.
+The run fails with an error containing `{{ item }} is nil`. Reading `{{ item }}` or `{{ item.key }}` where no item is seeded, such as in a walked section like this one or in a chain started with `call` or `execute`, fails with substitution kind `NilItem` and the message `{{ {path} }} is nil (no item is seeded into this section)`. The read of `prose` raises it as an ordinary Lua error, so left uncaught in a walked section it ends the run with [error code](16-limits-and-errors.md#run-error-codes) `substitution`.
 
 ## Inserting Lua globals by bare name
 
@@ -954,7 +969,7 @@ An integer renders as its plain digits wherever it comes from, so after `var.n =
 
 A string renders bare when it is the whole value, but inside a rendered table or array it appears in double quotes as a JSON string. So `var.kind = "library"` makes `a {{ var.kind }} paper` render `a library paper`, while `papers` appears as `"papers"` inside the rendered `{{ args }}` value `{"n":2,"query":"papers"}`.
 
-Nil never renders as empty text. A missing `var`, `sys`, or `args` key fails with substitution kind `MissingKey`, a bare global that holds nil fails with substitution kind `UnknownNamespace`, and a path that lands on JSON null fails with substitution kind `NullValue`. Only an `item` holding JSON null renders, as the text `null`.
+Nil never renders as empty text. A missing `var`, `sys`, `args`, or `item` key fails with substitution kind `MissingKey`, a bare global that holds nil fails with substitution kind `UnknownNamespace`, and a path that lands on JSON null fails with substitution kind `NullValue`. Only a bare `{{ item }}` over an `item` holding JSON null renders, as the text `null`.
 
 ## When substitution happens
 
@@ -1232,7 +1247,7 @@ return prose
 
 The read of `prose` fails with substitution kind `Unclosed`, and the run's error message contains `unclosed '{{' in prose`.
 
-A substitution kind classifies a substitution failure, and every failure has exactly one of nine. The nine form a stable classification:
+A substitution kind classifies a substitution failure, and every failure has exactly one of eight. The eight form a stable classification:
 
 | Substitution kind | Raised by | Message |
 |---|---|---|
@@ -1240,10 +1255,9 @@ A substitution kind classifies a substitution failure, and every failure has exa
 | `EmptySegment` | An empty or space-padded segment, as in `{{ var. }}` or `{{ }}` | `empty or padded path segment in {{ {path} }}` |
 | `BadPath` | `{{ var }}` or `{{ sys }}` with no key | `bad path: {{ var }}` or `bad path: {{ sys }}` |
 | `UnknownNamespace` | A first segment, other than a root, whose global reads as nil, as in `{{ ghost }}` | `unknown namespace or global '{name}' in {{ {path} }}` |
-| `NotATable` | A dotted path after `item`, as in `{{ item.x }}` | `item takes no key path; {{ item }} renders the whole item` |
-| `MissingKey` | An absent key under `var`, `sys`, `args`, or a global, as in `{{ sys.bogus }}` | `missing {{ {path} }}` |
-| `NullValue` | A path that lands on JSON null, under every root except `item` | `missing {{ {path} }}` |
-| `NilItem` | `{{ item }}` where no item is seeded | `{{ item }} is nil (no item is seeded into this section)` |
+| `MissingKey` | An absent key under `var`, `sys`, `args`, `item`, or a global, as in `{{ sys.bogus }}` | `missing {{ {path} }}` |
+| `NullValue` | A path that lands on JSON null, under every root except a bare `{{ item }}` | `missing {{ {path} }}` |
+| `NilItem` | `{{ item }}` or `{{ item.key }}` where no item is seeded | `{{ {path} }} is nil (no item is seeded into this section)` |
 | `Serialize` | A global that is not JSON data, and `{{ prose }}` | `global '{name}' in {{ {path} }} is not JSON data` |
 
 In the messages, `{path}` stands for the placeholder's path and `{name}` for the global's name.
@@ -1258,13 +1272,11 @@ Substitution kind `BadPath` comes from `{{ var }}` or `{{ sys }}` with no key, b
 
 Substitution kind `UnknownNamespace` comes from a path, bare or dotted, whose first segment is other than a built-in root and names a Lua global that reads as nil, and it fails the read of `prose` as a hard error. The message names the missing segment and the path, so the prose `{{ ghost }} here.` fails with `unknown namespace or global 'ghost' in {{ ghost }}`, a placeholder naming an unset global `x` fails with `unknown namespace or global 'x' in {{ x }}`, and the prose `prefix {{ ghost.x }}` fails with a message that names the path `ghost.x`. `{{ reply }}` with no `reply` global fails the read the same way. A misspelled root, a `local` variable, and a nil global all produce it, because any first segment other than `var`, `sys`, `args`, or `item` is looked up only among Lua globals, which never include a `local`, and a nil global counts as absent.
 
-### NotATable, MissingKey, and NullValue
+### MissingKey and NullValue
 
-Substitution kind `NotATable` comes from a dotted key after `item`, because that root is used whole only, so `{{ item.x }}` fails with `item takes no key path; {{ item }} renders the whole item`.
+Substitution kind `MissingKey` comes from a dotted path whose key is absent under `var`, `sys`, `args`, `item`, or a global, such as `{{ sys.bogus }}` with the message `missing {{ sys.bogus }}`. It also comes from a path that continues past a string, number, boolean, or array, so `{{ var.name.first }}` when `name` is a string and `{{ item.x }}` when `item` is a string both fail with `MissingKey`.
 
-Substitution kind `MissingKey` comes from a dotted path whose key is absent under `var`, `sys`, `args`, or a global, such as `{{ sys.bogus }}` with the message `missing {{ sys.bogus }}`. It also comes from a path that continues past a string, number, or boolean, so `{{ var.name.first }}` when `name` is a string fails with `missing {{ var.name.first }}`.
-
-Substitution kind `NullValue` comes from a path under `var`, `sys`, `args`, or a global that lands on JSON null, such as `{{ var.n }}` when `var` holds `{ "n": null }`, or `{{ args.extra.k }}` with the arguments `{"extra":{"k":null}}`, where `extra` is an object that says `additionalProperties: true`. Its message reads the same as a missing key, `missing {{ {path} }}`, so only the substitution kind tells the two apart.
+Substitution kind `NullValue` comes from a path under `var`, `sys`, `args`, `item`, or a global that lands on JSON null, such as `{{ var.n }}` when `var` holds `{ "n": null }`, `{{ item.none }}` when `item` holds `{ "none": null }`, or `{{ args.extra.k }}` with the arguments `{"extra":{"k":null}}`, where `extra` is an object that says `additionalProperties: true`. Its message reads the same as a missing key, `missing {{ {path} }}`, so only the substitution kind tells the two apart.
 
 ### NilItem and Serialize
 

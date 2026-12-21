@@ -550,7 +550,7 @@ Each list member reaches its arm as `item` with the same value and keeps its typ
 
 A keyed member reaches its arm as a pair table, with the key in `item.key` and the value in `item.value`, as [Keyed members](#keyed-members) shows. A nested table member arrives as a table whose fields the worker section reads directly, so the member `{nested = 'x'}` with `if type(item) == 'table' then return 'table:' .. item.nested end` gives `table:x`.
 
-The `item` global in an arm is a data copy of the member, made when the arm starts, and not a shared reference to your table.
+The `item` global in an arm is a read-only view of a data copy of the member, made when the arm starts, and not a shared reference to your table. Assigning to `item` raises ``item is read-only: assign to `var` or a section global instead``, and when `item` is a table or list, every table inside it is a read-only view where setting a field such as `item.x = 1` raises `item is read-only: cannot set field 'x'` and `getmetatable(item)` returns `'item is read-only'`. Like [`args`](06-arguments.md#args-is-read-only), `#item`, `pairs(item)`, `ipairs(item)`, `next(item)`, `table.concat`, `table.unpack`, and `json.encode(item)` read the data, and `item` or any table inside it passes across `var` writes, `tools.call`, `tasks.fanout`, `tasks.spawn`, and bare globals in prose as its data.
 
 ### The `sys.index` field
 
@@ -560,7 +560,7 @@ Inside a fanout arm, `sys.index` holds the arm's 1-based position in its own fan
 
 ### The item placeholder in worker section prose
 
-In the worker section's prose, the `{{ item }}` placeholder (see [Inserting the fanout or task item](07-substitution.md#inserting-the-fanout-or-task-item)) substitutes the arm's member into the text the worker section reads as `prose`:
+In the worker section's prose, the `{{ item }}` and `{{ item.key }}` placeholders (see [Inserting the fanout or task item](07-substitution.md#inserting-the-fanout-or-task-item)) substitute the arm's member, or a field of a table member, into the text the worker section reads as `prose`:
 
 ````markdown
 ---
@@ -593,11 +593,11 @@ In the arm for `alpha`, the prose `Reply about {{ item }}.` becomes `Reply about
 
 ### Where `item` and `sys.index` exist
 
-The `item` global exists only in the first section an arm or a spawned task enters with an item. For an arm, that is its worker section. For a task, it is the target of a [`tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) given an `item` option, so after `tasks.spawn('../Child', { args = 'child args', item = { name = 'alpha' }, index = 7 })` the child reads `item.name` as `alpha`. After a `jump` from the worker section, the next section, such as `Child`, passes `assert(item == nil)`.
+The `item` global exists in every section that an arm or a spawned task enters on its own task chain when seeded with an item, across the initial section, sequential fall-through sections, and `jump` target sections alike. For an arm, that chain starts at its worker section. For a task, it starts at the target of a [`tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn) given an `item` option, so after `tasks.spawn('../Child', { args = 'child args', item = { name = 'alpha' }, index = 7 })` the child reads `item.name` as `alpha` in `Child` and in every later section that task chain falls through or jumps to.
 
-A section the normal walk reaches has no `item` global, so `item` there is nil and `assert(item == nil)` passes. In the main walk and in a chain started with `call`, `item` reads as nil and a read of `sys.index` raises, even when the `call` is made from inside an arm, so a `Sub` that an arm reaches with `call('../Sub')` passes `assert(item == nil)`.
+A section the normal walk reaches has no `item` global, so `item` there is nil and `assert(item == nil)` passes. In the main walk and in a chain started with `call` or `execute`, `item` reads as nil and a read of `sys.index` raises, even when the `call` or `execute` is made from inside an arm, so a `Sub` that an arm reaches with `call('../Sub')` passes `assert(item == nil)`, and when `call` returns, the arm chain still has its own `item` and `sys.index`.
 
-`sys.index` follows the same rule. It exists only in the first section an arm or a spawned task enters with an index, which is the arm's worker section or the target of a `tasks.spawn` given an `index` option. There it holds that option's value as given, so the child spawned above with `index = 7` reads `sys.index` as 7 and logs `index=7`.
+`sys.index` follows the same rule. It exists in every section an arm or a spawned task enters on its own task chain when started with an index, starting at the arm's worker section or the target of a `tasks.spawn` given an `index` option and persisting across fall-through and `jump` on that chain. There it holds that option's value as given, so the child spawned above with `index = 7` reads `sys.index` as 7 and logs `index=7`.
 
 Reading `sys.index` in an ordinary walked section, outside any fanout arm, raises a Lua error that names the field, `unknown sys field 'index'`. So a walked `Main` running `return tostring(sys.index)` fails the run with a message that contains it. A block can use this to tell a fanout arm from an ordinary section, by catching the error with [`pcall`](05-lua-environment.md#raising-and-catching-errors), checking that the caught error value's `kind` is `lua`, and raising any other error again with `error(result, 0)`:
 
@@ -823,7 +823,7 @@ error('never runs')
 ### Target
 
 ```lua
-assert(item == nil)
+assert(item == 'alpha' and sys.index == 1)
 assert(sys.id == '0.0.1')
 store.append('order.txt', 'Target\n')
 ```
@@ -842,9 +842,9 @@ tail-reply
 
 After `jump('../Target')`, the `error('never runs')` line never runs. `Target` appends its line and falls through to `Tail`, which returns `'tail-reply'`, so the arm's `.text` is `tail-reply`, and `order.txt` holds `Target` and `Tail` on two lines.
 
-A `jump` target inside an arm runs as the arm chain's next section and takes its next `sys.id` (see [Section entry ids](05-lua-environment.md#section-entry-ids)), so in the first arm `Target` sees `sys.id == '0.0.1'`. In a spawned chain, meaning a fanout arm or a task spawned with `opts.item`, `item` and `sys.index` are set only in the first section the chain enters. For an arm that is its worker section, where `sys.index` holds the arm's position, and in later sections it reaches, for example by `jump`, the global reads as nil and a read of the field raises, which is why `Target` passes `assert(item == nil)`. For a spawned task, `opts.item` becomes its `item` global and `opts.index` its `sys.index`.
+A `jump` target inside an arm runs as the arm chain's next section and takes its next `sys.id` (see [Section entry ids](05-lua-environment.md#section-entry-ids)), so in the first arm `Target` sees `sys.id == '0.0.1'`. In a spawned chain, meaning a fanout arm or a task spawned with `opts.item` or `opts.index`, `item` and `sys.index` persist across every section the chain enters, by fall-through or by `jump`, which is why `Target` and `Tail` keep `item == 'alpha'` and `sys.index == 1`. For a spawned task, `opts.item` becomes its `item` global and `opts.index` its `sys.index`.
 
-A `jump` from an arm into one of the worker section's own children starts a [child walk](08-jump-and-call.md#child-walks). The target runs as a plain section where `item` is nil, falls through to its following child siblings, and takes the arm chain's next `sys.id`:
+A `jump` from an arm into one of the worker section's own children starts a [child walk](08-jump-and-call.md#child-walks). The target keeps the arm chain's `item` and `sys.index`, falls through to its following child siblings, and takes the arm chain's next `sys.id`:
 
 ````markdown
 ---
@@ -869,7 +869,7 @@ jump('Child')
 #### Child
 
 ```lua
-assert(item == nil)
+assert(item == 'alpha' and sys.index == 1)
 assert(sys.id == '0.0.1')
 ```
 
@@ -884,7 +884,7 @@ return 'child-tail-reply'
 child-tail-reply
 ````
 
-The child walk runs `Child`, which takes the id `0.0.1` and reads `item` as nil, and falls through to `ChildTail`, whose return becomes the arm's `.text`.
+The child walk runs `Child`, which takes the id `0.0.1` and keeps `item == 'alpha'` and `sys.index == 1`, and falls through to `ChildTail`, whose return becomes the arm's `.text`.
 
 When the walk from an arm's `jump` target ends without a result, the arm reports `.text == ''`. If `Target` only appends to `order.txt` and is the last of its siblings, the arm's text is empty.
 

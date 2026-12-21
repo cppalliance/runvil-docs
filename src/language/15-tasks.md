@@ -331,7 +331,7 @@ A table that is a list fails with `args must be a table of named fields or a str
 
 ### Seeding `item`
 
-`item` takes any JSON data value, a string, number, boolean, or table such as a table of named fields, and that value becomes the task's [`item`](14-fanout.md#what-an-arm-sees) global. A table value keeps its fields, so `item = { name = 'alpha' }` makes `item.name` read `alpha` above. An empty table is sent as the empty object `{}`, so seed an empty list with `json.array()`, as in `item = { rows = json.array() }`, to have it arrive as `[]` (see [Encoding and decoding JSON with `json`](05-lua-environment.md#encoding-and-decoding-json-with-json)). The value is converted to plain data when `tasks.spawn` runs, so the task receives a converted copy instead of a live reference to your Lua value. `item` is also the source of the `{{ item }}` placeholder inside the task, where a table renders as compact JSON (see [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item)). Without `item`, the task's `item` global reads nil.
+`item` takes any JSON data value, a string, number, boolean, or table such as a table of named fields, and that value becomes the task's read-only [`item`](14-fanout.md#what-an-arm-sees) global at every depth. A table value keeps its fields, so `item = { name = 'alpha' }` makes `item.name` read `alpha` above, while assigning to `item` or any field inside it raises a read-only `lua` error. An empty table is sent as the empty object `{}`, so seed an empty list with `json.array()`, as in `item = { rows = json.array() }`, to have it arrive as `[]` (see [Encoding and decoding JSON with `json`](05-lua-environment.md#encoding-and-decoding-json-with-json)). The value is converted to plain data when `tasks.spawn` runs, so the task receives a converted copy instead of a live reference to your Lua value. `item` is also the source of the `{{ item }}` and `{{ item.key }}` placeholders inside the task, where a table renders as compact JSON and dotted paths index into named fields (see [Inserting the fanout or task `item`](07-substitution.md#inserting-the-fanout-or-task-item)). Without `item`, the task's `item` global reads nil.
 
 Spawning the same section several times with different `item` values gives each spawn its own task:
 
@@ -373,7 +373,7 @@ An `item` whose Lua type is `function`, `userdata`, or `thread` fails at the cal
 
 A negative integer fails at the call site with a `lua` error that names the value, `index must be a non-negative integer, got {index}`, such as `index must be a non-negative integer, got -1`. A value of any other type, a float such as `1.0` or `2.0` included, fails with the same sentence ending in its Lua type name, such as `got number` or `got string`.
 
-The `item` and `sys.index` seeds reach only the first section a task enters. In a later section the task falls through to or jumps to, the `item` global reads nil and a read of `sys.index` fails, while `var` keeps its values.
+The `item` and `sys.index` seeds persist across every section the task chain enters, whether by initial entry, fall-through, or `jump`, while a chain started from inside the task with `call` or `execute` starts with `item` nil and no `sys.index`.
 
 ### The `var` snapshot at spawn time
 

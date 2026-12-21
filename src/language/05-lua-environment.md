@@ -1622,7 +1622,7 @@ Tables encode this way:
 
 Functions, threads, and every userdata other than `json.null` are not JSON data, so they raise an error. That includes Engine objects such as tool objects, the `messages` list, and the record views that `messages[i]` returns. To encode a message record, encode `messages[i].content` or a plain table you build from its fields.
 
-A sealed view is a table that is itself empty and whose metatable has both `__index` and `__metatable`. `var` and every table read from it, `args` and every table read from it, sealed Pack globals, and [fanout results](14-fanout.md#reading-the-results) are sealed views, and each of them measures and iterates like the data it stands for: `#` gives the data's length, and `pairs` and `next` visit the data's entries. When a view's `__index` is a table, `json.encode` encodes that table in the view's place, so `json.encode(var)` gives everything `var` holds. For a fanout arm over the member `alpha` whose worker returns `item .. '-' .. sys.index`, `json.encode(r[1])` gives `{"exhausted":false,"item":"alpha","ok":true,"text":"alpha-1"}`. When a view's `__index` is a function, as in `sys`, the view cannot be read, and `json.encode(sys)` raises this error:
+A sealed view is a table that is itself empty and whose metatable has both `__index` and `__metatable`. `var` and every table read from it, `args` and every table read from it, a table `item` and every table read from it, sealed Pack globals, and [fanout results](14-fanout.md#reading-the-results) are sealed views, and each of them measures and iterates like the data it stands for: `#` gives the data's length, and `pairs` and `next` visit the data's entries. When a view's `__index` is a table, `json.encode` encodes that table in the view's place, so `json.encode(var)` gives everything `var` holds. For a fanout arm over the member `alpha` whose worker returns `item .. '-' .. sys.index`, `json.encode(r[1])` gives `{"exhausted":false,"item":"alpha","ok":true,"text":"alpha-1"}`. When a view's `__index` is a function, as in `sys`, the view cannot be read, and `json.encode(sys)` raises this error:
 
 ````text
 json.encode: value cannot be read (sys is sealed); copy the fields you need into a plain table
@@ -2348,7 +2348,7 @@ Every section entry, each fanout arm's included, gets five `sys` fields: `sys.wh
 | `sys.section_name` | string | `Alpha` | always |
 | `sys.section_count` | number | `2` | always |
 | `sys.model` | string | `claude-sonnet-4-6` | after the section entry's first tool call |
-| `sys.index` | number | `7` | on a task's first section entry, when its spawn supplied one |
+| `sys.index` | number | `7` | on every section entry of a task chain, when its spawn supplied one |
 
 A present `sys` field reads as a plain Lua value converted from its JSON value. `when`, `id`, `taskid`, `section_name`, and `model` arrive as Lua strings, and `section_count` and `index` arrive as Lua numbers, so `sys.section_name == 'Alpha'` compares as a string and `sys.section_count == 2` as a number. The rest of this section takes the fields one at a time, and [Section entry ids](#section-entry-ids) covers `sys.id` in full.
 
@@ -2441,7 +2441,7 @@ Inside a spawned task or a fanout arm, `sys.taskid` reads that task's own id, th
 
 ### The spawn index in `sys.index`
 
-A task's first section entry also has `sys.index` when its spawn supplied one. A fanout arm reads its member's 1-based position (see [What an arm sees](14-fanout.md#what-an-arm-sees)), and a task started by `tasks.spawn` with `index = 7` among its options reads `7`. In every other section entry, ordinary walked sections and a task's later entries included, reading `sys.index` fails with `unknown sys field 'index'`.
+Every section entry of a task chain also has `sys.index` when its spawn supplied one, across initial entry, fall-through, and `jump` alike. A fanout arm reads its member's 1-based position (see [What an arm sees](14-fanout.md#what-an-arm-sees)), and a task started by `tasks.spawn` with `index = 7` among its options reads `7`. In every other section entry, ordinary walked sections and chains started with `call` or `execute` included, reading `sys.index` fails with `unknown sys field 'index'`.
 
 ### Reading an unknown `sys` field
 
@@ -3866,7 +3866,7 @@ return table.concat(names, ',')
 
 ### What the Engine guard on `_G` still blocks
 
-The Engine guard on `_G` keeps three names to itself: `args`, `prose`, and `messages`. Your code reads them as globals, even though a raw read of any of them from `_G` gives `nil`, which is why a [listing of the globals](#listing-globals) leaves out all three. The guard handles `args`, `prose`, and `messages` before your metatable, so reads and assignments of those names never reach your `__index` or `__newindex`, whatever metatable you set, clear, or change. An assignment to `messages` always raises the refusal that [`messages` is the section entry's conversation](11-conversations.md#messages-is-the-section-entrys-conversation) shows.
+The Engine guard on `_G` keeps four names to itself: `args`, `item`, `prose`, and `messages`. Your code reads them as globals, even though a raw read of any of them from `_G` gives `nil`, which is why a [listing of the globals](#listing-globals) leaves out all four. The guard handles `args`, `item`, `prose`, and `messages` before your metatable, so reads and assignments of those names never reach your `__index` or `__newindex`, whatever metatable you set, clear, or change. Where no `item` is seeded, `item` reads `nil` and still refuses assignment with ``item is read-only: assign to `var` or a section global instead``. An assignment to `messages` always raises the refusal that [`messages` is the section entry's conversation](11-conversations.md#messages-is-the-section-entrys-conversation) shows.
 
 In an epilog that follows the prose `Hi.`, this block returns `Hi.` even though its `__index` raises for every undefined global and its `__newindex` records every new one:
 
@@ -3879,4 +3879,4 @@ setmetatable(_G, {
 return prose
 ````
 
-Because `setmetatable(_G, mt)` records `mt` behind the guard instead of replacing it, every `setmetatable(_G, ...)` call, whether it clears the metatable with `nil`, swaps in `{}`, or installs hooks, leaves what `args`, `prose`, and `messages` read as it was, and an assignment to any of them that the Engine refuses stays refused. Editing the table that `getmetatable(_G)` returns leaves them guarded too, whether you replace `__index`, add or replace `__newindex`, or clear `__metatable`.
+Because `setmetatable(_G, mt)` records `mt` behind the guard instead of replacing it, every `setmetatable(_G, ...)` call, whether it clears the metatable with `nil`, swaps in `{}`, or installs hooks, leaves what `args`, `item`, `prose`, and `messages` read as it was, and an assignment to any of them that the Engine refuses stays refused. Editing the table that `getmetatable(_G)` returns leaves them guarded too, whether you replace `__index`, add or replace `__newindex`, or clear `__metatable`.
