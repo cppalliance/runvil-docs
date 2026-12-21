@@ -1630,7 +1630,7 @@ Store writes an arm made before it failed stay in the store and are not rolled b
 
 ### Exhausted arms and the exhausted stub
 
-An arm that fails with error kind [`tool_loop_exhausted`](11-conversations.md#tool-rounds-and-the-round-cap), because its `models.loop` hit the round cap, does not fail the fanout and cancels no sibling arm. The other arms keep running and their results land beside it, and that arm's place in the result list holds an incomplete stand-in result with `ok == false`, `exhausted == true`, and its original `item`. Over `{'loop', 'plain'}`, where only the `loop` arm hits the round cap, you can check each slot like this:
+An arm that fails with error kind [`tool_loop_exhausted`](11-conversations.md#tool-rounds-and-the-round-cap), because its `models.loop` hit the round cap (whether by calling tools through every allowed round or by replying in plain text without completing an offered `stop = true` tool; see [Ending a loop with `stop` tools](11-conversations.md#ending-a-loop-with-stop-tools)), does not fail the fanout and cancels no sibling arm. The other arms keep running and their results land beside it, and that arm's place in the result list holds an incomplete stand-in result with `ok == false`, `exhausted == true`, and its original `item`. Over `{'loop', 'plain'}`, where only the `loop` arm hits the round cap, you can check each slot like this:
 
 ````lua
 local r = tasks.fanout('Worker', {'loop', 'plain'})

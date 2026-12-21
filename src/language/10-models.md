@@ -48,7 +48,7 @@ The Host's list of models stays with the Host. A prompt's roles draw only on the
 
 The `models` global is the table your Lua uses to choose and run models. Every section has it, and it is reserved as an [Engine global](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals). You can reach it from the Lua of every section and from a [library](03-blocks-and-prose.md#sharing-code-with-require). That includes the [preamble](02-file-structure.md#the-preamble), the text between the frontmatter and the first heading, which is the first top-level section when it holds Lua.
 
-The table holds seven functions. `models.use` selects a role or a handle, `models.get` returns a model handle without selecting it, `models.current` returns a handle for the model in use, `models.infer` runs one model round, and `models.loop`, `models.stop`, and `models.compact` are taught with conversations:
+The table holds six functions. `models.use` selects a role or a handle, `models.get` returns a model handle without selecting it, `models.current` returns a handle for the model in use, `models.infer` runs one model round, and `models.loop` and `models.compact` are taught with conversations:
 
 | Function | Where it is taught |
 |---|---|
@@ -57,7 +57,6 @@ The table holds seven functions. `models.use` selects a role or a handle, `model
 | `models.current` | [Reading the current model with `models.current`](#reading-the-current-model-with-modelscurrent) |
 | `models.infer` | [Running a round with `models.infer`](#running-a-round-with-modelsinfer) |
 | `models.loop` | [Starting a conversation](11-conversations.md#starting-a-conversation) |
-| `models.stop` | [Stopping a loop with `models.stop`](#stopping-a-loop-with-modelsstop) and [Ending a loop early with `models.stop`](11-conversations.md#ending-a-loop-early-with-modelsstop) |
 | `models.compact` | [Compacting on demand with `models.compact`](11-conversations.md#compacting-on-demand-with-modelscompact) |
 
 The `models` table is in place with the other Engine globals before any block runs, so any block, its top-level statements included, calls it directly with no `require` and no setup line. The block in `hello` uses it that way.
@@ -1196,7 +1195,7 @@ So an extra argument after the prompt, such as an options table, gets the first 
 
 `models.infer` takes the prompt alone, or a model handle and the prompt, so sampling options for a round go on `models.use` (see [Sampling options on `models.use`](#sampling-options-on-modelsuse)). Any other argument raises `models.infer takes (prompt) or (model, prompt)` at the call site rather than being ignored.
 
-`models.loop` and `models.compact` take `()` or `(model)` and check their arguments the same way, counting a trailing `nil` (see [Starting a conversation](11-conversations.md#starting-a-conversation)). `models.stop` takes no arguments at all and checks for any passed argument, `nil` included (see [Stopping a loop with `models.stop`](#stopping-a-loop-with-modelsstop)).
+`models.loop` and `models.compact` take `()` or `(model)` and check their arguments the same way, counting a trailing `nil` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
 
 ### Errors from the model backend
 
@@ -1290,11 +1289,3 @@ An infer round's `thinking` event, `assistant_reply` event, and answer record na
 When the model request for an infer round fails, the run reports a `model_turn_failed` event for the calling section, and the infer call fails with that error (see [Errors from the model backend](#errors-from-the-model-backend)).
 
 When the run is canceled while an infer round is still waiting for its answer, the run ends with code `canceled` and the round's answer is dropped. The run leaves the `model_turn_failed` event out here, because cancellation never reports a model failure.
-
-## Stopping a loop with `models.stop`
-
-`models.stop()` is a non-suspending function that marks the active `models.loop` call on the current section VM to end cleanly once the current tool-call turn finishes and commits to `messages`. It takes no arguments, returns `nil`, and is idempotent when called more than once in the same tool turn.
-
-Calling `models.stop()` with any argument, `nil` included, raises a `lua`-kind error with the message `models.stop takes no arguments, got {type}`, where `{type}` names integers as `integer`, floats as `number`, and every userdata (including `json.null`) as `userdata`. Calling `models.stop()` outside an active `models.loop` - including in top-level section code, inside a script `tools.call`, or during `models.compact` - raises a `lua`-kind error with the message `models.stop is only available while models.loop is running`.
-
-An adhoc tool handler calls `models.stop()` when it has captured what the section needs and wants `models.loop` to return `nil` immediately after the current tool-call batch commits, without running a follow-up model round or re-reading the inbox. Remaining sibling tool calls in the same turn still run in order, and if any sibling tool call in that turn failed argument validation, the Engine suppresses the stop for that turn so the model can fix the invalid call. [Ending a loop early with `models.stop`](11-conversations.md#ending-a-loop-early-with-modelsstop) covers the full turn-commit and retry-wins rules, and [Structured output with adhoc tools and `models.stop`](12-tools.md#structured-output-with-adhoc-tools-and-modelsstop) shows the idiom in practice.
