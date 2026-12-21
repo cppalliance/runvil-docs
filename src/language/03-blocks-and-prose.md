@@ -899,32 +899,7 @@ More prose
 
 Now `S` is one section, and its pending prose is `More prose`.
 
-A line of text underlined with `===` is a level-1 heading, so it starts a section one level above the `##` sections. Written before the first `##` heading, it makes every `##` section below it its child:
-
-````markdown
----
-name: underlined
-description: A setext underline that makes an H1 above the sections
-runvil: 0
----
-
-Summarize the report
-===
-
-## Main
-
-```lua
-return 'summary'
-```
-````
-
-````text
-done
-````
-
-The prompt has one top-level section, `Summarize the report`, and `Main` is its child. The run enters `Summarize the report`, finds its one prose block empty, and ends there with the result `done`. `Main` never runs, because a child section runs only when Lua calls or jumps to it (see [Section headings and nesting](02-file-structure.md#section-headings-and-nesting)).
-
-Written below a `##` heading, the same underline makes an H1 that follows a deeper heading, and the prompt fails to parse with parse error kind `Structure`. With `===` in place of `---` in the first fragment, the message is ``section `S` is an orphan H2 heading with no parent H1``.
+A line of text underlined with `===` is a level-1 heading. Written as the first Markdown element after frontmatter, it is ignored as the leading H1 document title (so `##` sections below it remain at the top level). Written below a `##` heading, the same underline makes an H1 that follows a deeper heading, and the prompt fails to parse with parse error kind `Structure`. With `===` in place of `---` in the first fragment, the message is ``section `S` is an orphan H2 heading with no parent H1``.
 
 ## Exact fence rules and fence errors
 
