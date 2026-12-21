@@ -370,7 +370,7 @@ A parse error's message names the specific rule the file broke, so you see which
 
 Every frontmatter failure has parse error kind `Frontmatter`. The block is missing, left unclosed, or not valid YAML, or the prompt contract rejects a key or value in it, such as an unknown or misspelled key, an out-of-range `max_tool_iterations`, a `uses:` entry that is neither a Pack id nor a `vendor/name`, a Pack id declared twice, or a `prompts:` entry that is empty or listed twice. [Optional keys and unknown keys](02-file-structure.md#optional-keys-and-unknown-keys) lists the keys the contract accepts.
 
-Parse error kind `Structure` means the [heading tree](02-file-structure.md#section-headings-and-nesting) is invalid: a section heading skips a level (such as an H4 directly under an H2, or a first heading that is deeper than a later one) or is empty, or two sibling sections share a name.
+Parse error kind `Structure` means the [heading tree](02-file-structure.md#section-headings-and-nesting) is invalid: a section heading skips a level (such as an H4 directly under an H2, or a first heading that is deeper than a later one), a second H1 heading follows a leading H1 document title, a heading is empty, or two sibling sections share a name.
 
 Parse error kind `Fence` means a `lua` fence is left open, or a fence or line anywhere in the body breaks the strict Lua fence rule (see [Exact fence rules and fence errors](03-blocks-and-prose.md#exact-fence-rules-and-fence-errors)) through a bad label, a bad opening line, a bad closing line, or a lookalike line, and every such break reports `Fence`. A `lua` fence that never gets a closing line, or whose closing line is not exactly three backticks, fails the parse with `Fence`.
 
@@ -476,6 +476,7 @@ Each `Structure` failure has its own message:
 ````text
 section `{name}` is an orphan H{level} heading with no parent H{n}
 an H{level} section heading must not be empty
+unexpected H1 heading `{name}`: only a single leading H1 title is allowed
 duplicate sibling section name `{name}`: first declared at line {first_line}, again at line {heading_abs_line}; sibling section names must be unique
 ````
 

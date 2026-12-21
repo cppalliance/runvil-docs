@@ -952,15 +952,15 @@ This file has two top-level sections, `Prepare` and `Finish`. `### Author note` 
 
 ### Heading levels
 
-A heading level is the number of `#` markers that start a heading. You mark sections with Markdown headings from H1 (`#`) through H6 (`######`), the deepest Markdown heading level, and each heading's level decides where its section nests. Every heading starts a section, and each heading, together with the prose and Lua under it, forms one section.
+A heading level is the number of `#` markers that start a heading. When the first Markdown element after the frontmatter is a non-empty H1 heading (`# Title`, or a setext line underlined with `===`), the parser ignores it as the document title: it does not enter the section table, stays out of preamble `prose`, and leaves the headings below it at the top level. Any later H1 heading in a file that opened with a leading H1 title fails the parse with parse error kind `Structure`. Every other heading, from H1 through H6 (`######`), starts a section, and each heading together with the prose and Lua under it forms one section.
 
 Each section has a name taken from its heading, a level, its own prose and Lua, and its child sections.
 
-The top level is the shallowest heading level in the file, and the sections at that level are the top-level sections, kept in file order. The examples in this guide write top-level sections as `##` headings, and so do the shipped prompts. Such a `##` heading starts a top-level section at level 2, and the text of the heading is the section's name, as with `## Main`, `## Analyze`, `## Greet`, and `## Research` in the shipped prompts. So `## First` followed by `## Second` gives two top-level sections, First then Second. A preamble that holds a `lua` fence is a top-level section too, ahead of every heading (see [The preamble](#the-preamble)).
+The top level is the shallowest section heading level in the file, and the sections at that level are the top-level sections, kept in file order. The examples in this guide write top-level sections as `##` headings, and so do the shipped prompts, with or without an optional `# Title` document title above them. Such a `##` heading starts a top-level section at level 2, and the text of the heading is the section's name, as with `## Main`, `## Analyze`, `## Greet`, and `## Research` in the shipped prompts. So `## First` followed by `## Second` gives two top-level sections, First then Second. A preamble that holds a `lua` fence is a top-level section too, ahead of every section heading (see [The preamble](#the-preamble)).
 
 Section names are yours to choose. The first top-level section is the entry section whatever its name, so `## Zebra` followed by `## Main` makes Zebra the entry, and a preamble that holds Lua is the entry of its prompt (see [The section walk](04-how-a-prompt-runs.md#the-section-walk)).
 
-The walk runs the top-level sections one after another, and a deeper section runs only when Lua names it. So sections that are meant to run one after another all sit at the top level. A heading above them at a shallower level makes them its children:
+The walk runs the top-level sections one after another, and a deeper section runs only when Lua names it. So sections that are meant to run one after another all sit at the top level. A section heading above them at a shallower level makes them its children:
 
 ````markdown
 ---
@@ -969,15 +969,15 @@ description: d
 runvil: 0
 ---
 
-# Steps
+## Steps
 
-## First
+### First
 
 ```lua
 return 'first'
 ```
 
-## Second
+### Second
 
 ```lua
 return 'second'
@@ -988,7 +988,7 @@ return 'second'
 done
 ````
 
-`# Steps` is the only top-level section of this prompt, and `First` and `Second` are its children. The run enters `Steps`, finds its own content empty, skips both children, and ends with the generic result `done`. The children run when the Lua in `Steps` names them:
+`## Steps` is the only top-level section of this prompt, and `First` and `Second` are its children. The run enters `Steps`, finds its own content empty, skips both children, and ends with the generic result `done`. The children run when the Lua in `Steps` names them:
 
 ````markdown
 ---
@@ -997,19 +997,19 @@ description: d
 runvil: 0
 ---
 
-# Steps
+## Steps
 
 ```lua
 return call('First') .. ', then ' .. call('Second')
 ```
 
-## First
+### First
 
 ```lua
 return 'first'
 ```
 
-## Second
+### Second
 
 ```lua
 return 'second'
@@ -1177,6 +1177,12 @@ an H2 section heading must not be empty
 ````
 
 A bare `#` line reports `an H1 section heading must not be empty` in the same way.
+
+When a file opens with a non-empty H1 document title, any second H1 heading later in the body fails with parse error kind `Structure` and points at that later H1:
+
+````text
+unexpected H1 heading `{name}`: only a single leading H1 title is allowed
+````
 
 ## Sibling name uniqueness
 
