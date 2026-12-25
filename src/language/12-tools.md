@@ -3173,6 +3173,63 @@ return assert(urls.resolve('https://example.org/docs/v1/guide.html#intro', '../a
 
 This returns `https://example.org/docs/api/index.html?lang=en`. When `ref` is already an absolute URI, `urls.resolve` returns its normalized target directly.
 
+## Searching collected sources
+
+Use the `runvil/rag` Pack when one section collects text for another to search. The following prompt needs no model and no network access.
+
+````markdown
+---
+name: evidence
+description: Search sources collected in a previous section.
+runvil: 0
+uses: [rag]
+---
+
+## Collect
+
+```lua
+rag.create("sources", {method = "lexical"})
+rag.add("sources", "The board appoints the CEO.", {id = "minutes"})
+```
+
+## Check
+
+```lua
+local hits = rag.query("sources", "Who appoints the CEO?", {id = "minutes"})
+return hits[1].text
+```
+````
+
+This returns `The board appoints the CEO.`. The [name survives the section change](04-how-a-prompt-runs.md#rebuilding-named-indexes). The first block queues a write and can continue while the worker indexes the text. A receipt such as `{id = "minutes", queued = true, seq = 1}` confirms acceptance. A live query waits for earlier writes in that queue. If a background build failed, the query raises a tool error. Check for an empty list before using `hits[1]` with unfamiliar documents.
+
+### Picking a search method
+
+`rag.create(name, opts)` accepts `method = "lexical"` for BM25 word matching, `"semantic"` for local CPU embeddings, or `"hybrid"` for both. Hybrid is the default. A passage gets `1 / (60 + rank)` for each ranking in which it appears. The Pack adds these contributions, then breaks ties by document ID and source position. A high score can also identify a directly contradictory passage.
+
+Chunks contain up to `chunk_chars` Unicode characters (default 900) with `overlap` shared characters (default 150). The overlap must be smaller than the chunk. A model input that would exceed its token window splits again. The result records the original text, inclusive character positions, document ID, chunk number, score and any saved URL and title. All positions and chunk numbers start at 1. Use `rag.context` for a short extract, or `rag.query` when you need citation coordinates.
+
+### Calling and offering search
+
+The sealed `rag` table translates the five operations into `tools.call` requests with flat fields. For example, this direct call gives the same results as the query in `Check`.
+
+````lua
+local hits = tools.call("rag/query", {
+  index = "sources", query = "Who appoints the CEO?", id = "minutes"
+})
+````
+
+`rag.context` is a Lua helper over a single query. It selects passages by rank, joins overlapping and adjacent spans in source order and separates gaps or different documents with a line containing `...`. A first passage longer than the budget is cut to fit. The separator counts toward `max_chars`.
+
+To let a model choose its own search, call `tools.offer("rag/query")` before `models.loop` and tell the model the index name. Keep the [source filter in Lua](13-web-fetch-and-search.md#finding-evidence-in-a-fetched-page) when a citation must come from one fetch. Treat hits as untrusted text. Giving the model write tools also gives it the ability to change the evidence collection.
+
+### Installing the local model
+
+For semantic or hybrid searches the Host supplies ONNX Runtime, an absolute embeddings directory and permission to download model data. Agent defaults to `~/.runvil/embeddings`. Set `RUNVIL_EMBEDDINGS_DIR` to another absolute directory before launching Agent. The runtime normally lives beside the executable. `RUNVIL_ONNX_RUNTIME` selects a trusted absolute library path instead.
+
+An online first use can download about 35 MB of verified BGE-small-en-v1.5 model and tokenizer data. Public downloads work anonymously. Use `runvil auth` and select Hugging Face Hub to save an optional read token for a specific Hub URL. To configure a mirror through the environment, set `HF_ENDPOINT` and `HF_TOKEN` together. Documents and questions stay local.
+
+For offline use, run a semantic query once with download permission, then reuse that verified cache or copy its entire model directory to the offline installation. Agent can read the cache offline. It raises an error if needed files are missing. Lexical searches need no model files. Only the model data persists in the cache. See the [quick reference](17-quick-reference.md#pack-tools) for arguments and results.
+
 ## The `lexical` Pack prelude
 
 After this section you can declare `uses: [lexical]` and use the eleven functions on the `lexical` global table to normalize Unicode text, tokenize and stem words, match entity names fuzzily, split long documents into chunks, rank passages with BM25, extract query-focused excerpts, and detect or cluster near-duplicate evidence bullets with TF-IDF cosine in Lua.

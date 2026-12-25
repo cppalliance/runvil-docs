@@ -1454,6 +1454,42 @@ Each fanout arm runs as a task, so the run's event stream shows a `Task started`
 
 In a fanout arm, each model round produces debug captures for the run, tagged with the worker section's name, so an arm's captures under `Worker` include a `Request` and a `Response`.
 
+## Searching across research arms
+
+Create a [named index](12-tools.md#searching-collected-sources) before fanout. In this small version of a Briefer research pass, the workers receive text already extracted from successful fetches. Each Scout returns its own document ID. Only after all arms finish does the parent look for evidence across sources.
+
+````markdown
+---
+name: evidence-tracks
+description: Search two source records after the Scouts finish.
+runvil: 0
+uses: [rag]
+---
+
+## Research
+
+```lua
+rag.create("sources", {method = "lexical"})
+local records = tasks.fanout("Scout", {
+  "The board approved the sale in May.",
+  "The board reversed its decision in June."
+})
+local leads = rag.query("sources", "board decision")
+local cited = rag.query("sources", "sale", {id = records[1].text})
+return cited[1].text
+```
+
+### Scout
+
+```lua
+return rag.add("sources", item).id
+```
+````
+
+The first result in `records` belongs to the first input even when the second Scout finishes first. Let the receipt identify the document. Sequence numbers describe admission order within one index, which can differ from input order. An accepted write can still be waiting for embeddings when fanout returns. The next live query waits for it.
+
+The editor can use `leads` to discover a correction, then check each [specific fetch](13-web-fetch-and-search.md#finding-evidence-in-a-fetched-page) before registering evidence. Keep the citation audit and the trust boundary around web text. A high ranking alone cannot establish support or independent corroboration.
+
 ## The store across arms
 
 In this section you see a store conflict between two arms, then the safe store pattern that avoids it.

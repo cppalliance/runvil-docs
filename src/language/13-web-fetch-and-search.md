@@ -233,6 +233,21 @@ The model is also shown fetch's full argument schema: an object with a required 
 
 Fetch reads only the `url`, `max_chars`, and `raw` keys and ignores any other key in the object. [Soft failures and hard failures](#soft-failures-and-hard-failures) gives the message for each argument value fetch refuses.
 
+## Finding evidence in a fetched page
+
+For a research prompt such as Briefer, distinguish a full page from a search snippet. After a successful fetch, read the [provenance header](#the-provenance-header), keep the cleaned final URL and separate the page body. A redirect can change the URL. Keep the fetch ID with the source record visible to this Scout. A second fetch of the same URL can contain different text.
+
+Given a previously created `sources` index and a successful fetch with `page_text` and `canonical_url`, index the page once. This example uses the receipt from that fetch when checking a proposed fact.
+
+````lua
+local receipt = rag.add("sources", page_text, {url = canonical_url})
+local hits = rag.query("sources", fact, {
+  id = receipt.id, url = canonical_url, top_k = 3
+})
+````
+
+The filters intersect before ranking. The prompt still checks that the caller is allowed to cite this source and that the passage supports the claim. Keep a snippet labeled as a snippet and skip failed fetches. Preserve the untrusted wrapper when passing an extract to a model. For an index shared by several Scouts, [join the arms before the editor searches](14-fanout.md#searching-across-research-arms).
+
 ## Searching the web
 
 After this section you can run a web search, shape it with the optional search arguments, and read the search results it returns.

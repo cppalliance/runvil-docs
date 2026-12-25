@@ -1697,6 +1697,14 @@ Each run draws its own fresh [seed](01-what-a-prompt-is.md#the-engine-the-harnes
 
 Two runs of the same prompt running at the same time stay separate. Each returns its own result, and each run's records hold only its own events, Harness work and answers, `log` checkpoints, and final `run_succeeded`.
 
+### Rebuilding named indexes
+
+Every run starts with an empty set of [RAG indexes](12-tools.md#searching-collected-sources). The namespace is flat. If one section creates `sources`, a later section, a fanout arm and a linked prompt in that run can all query `sources`. Declare `uses: [rag]` in each prompt that uses the Lua helper. Pick different names for independent collections. Two concurrent runs can each use `sources` without sharing documents.
+
+Each successful `rag/create`, `rag/add`, `rag/remove` and `rag/clear` has a recorded answer. These tools set `observe_replay`. As the Harness accepts those answers during resume or fork, the Pack uses the original requests and receipts to rebuild its indexes on fresh workers. A failed or dropped call changes nothing. Replayed queries return the recorded passages and scores even when local model files are unavailable. A new query waits behind the restored writes for that index.
+
+The index lives only for the run. The journal retains the full add arguments, including page text, and the returned passages. Clearing a collection or ending a run leaves that history intact. A fork rebuilds its own copy from its selected prefix.
+
 ### Repeating a run exactly
 
 Two runs with the same seed, the same start instant, the same Harness answers, and the same messages, each reaching the run at the same point, produce byte-identical text, including the same `sys.when`, the same seeded values, such as the draws of [`math.random`](05-lua-environment.md#the-math-library), and the same untrusted envelope nonce. A prompt that takes `#t` of a table with a gap is the exception, since Lua can give that table another length in another run (see [The length of a table with a gap](05-lua-environment.md#the-length-of-a-table-with-a-gap)). A replay runs the same prompt under the same seed, start instant, answers, and messages, and repeats each file operation that a tool asked for at the same point, so it also issues the same [Harness work](01-what-a-prompt-is.md#effects-and-harness-work) as the original run and reports the same events, in the same order.
