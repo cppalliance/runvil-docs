@@ -241,14 +241,16 @@ Before any section runs, the Harness and the run work in a fixed order:
 
 1. The Harness parses the prompt. A prompt that does not parse stops here, before a run exists.
 2. It draws the run's seed and start time and begins the run's record (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)).
-3. It looks up the Host's current model.
+3. It resolves the Host's catalog and role choices.
 4. It picks the run's Packs, which are every Pack the Host has.
 5. It waits for the run's Packs to be ready.
 6. It takes the snapshot of the run's Packs.
-7. It builds the run with a role map that holds the Host's current model under `default`, which fills the five model roles.
+7. It builds the run with the resolved role map. `default` fills roles without a separate choice.
 8. The run's first step checks the `runvil` version, then the arguments, then the requirements, and refuses the run when one of them fails.
 
-The model lookup lists the Host's models and finds the one the Host selected, or takes the first model listed when the Host left the choice open. When the listing fails, the run fails with the model code of that failure, such as `transport`, and when the selected model is absent from the list, the run fails with `requirements_unmet`. The message is the lookup error with its chain of causes, such as ``the selected model `{id}` is absent from the fetched catalog``. A cancel that comes before the run or during the lookup ends the run with the canceled error. A run that ends here never started, so its record holds only the run's own values and the error that ended it.
+For a fresh run the Harness gets the Host's model catalog. An explicit `default` takes priority over the Host's selected model, followed by the first listed model if the Host left both choices open. A failed listing gives the model code of that failure, such as `transport`. An explicit choice missing from the catalog gives `requirements_unmet`. A cancel before or during lookup ends the run with the canceled error.
+
+For a recorded prefix, the Harness restores the saved catalog and role choices and returns recorded answers before requesting new ones. A requested effort such as `highest` and the effective level it selected are distinct. Replay keeps the saved choice. An incompatible live deployment cannot take over a frozen request (see [The model catalog](10-models.md#the-model-catalog)).
 
 The version check is the first start check (see [The `runvil` version key](02-file-structure.md#the-runvil-version-key)). Version `0` proceeds, and any other version is refused as unsupported, with a message that ends with ` (at {file}:{line})`, the line of the `runvil:` key. A missing version fails with the message `not a runvil prompt: no runvil version (prompt {name})`, where `{name}` is the prompt's frontmatter `name`. Either way, a prompt with an unsupported or missing version stops before its first section runs. The check reads the run's own prompt first and then each listed prompt, so when `careful.md` lists a prompt `other.md` that declares `runvil: 2`, a run of `careful.md` is refused with `unsupported runvil version: 2 (this build supports major 0) (at other.md:4)`, which points at the `runvil:` line of `other.md`.
 
@@ -291,7 +293,7 @@ After the wait, each run takes one snapshot of its Packs. That snapshot supplies
 
 ### Binding model roles
 
-Every prompt has five model roles: `default`, `strong`, `small`, `fast`, and `creative`. When the Harness builds the run in prepare, it gives the run a role map from roles to models, and that map holds the Host's current model under `default`. A role with no entry of its own uses the `default` entry, so that one model fills all five roles. The `models:` key only attaches requirements to the roles, and the run's first step checks each declared context minimum and `thinking` requirement against the model that fills the role. A role requiring `thinking: true` fails on a model whose thinking capability is `Never`, and a role requiring `thinking: false` fails on a model whose thinking capability is `Always` (see [The thinking requirement](10-models.md#the-thinking-requirement)). When the Host has no current model, the map is empty, every role stays unfilled, and the run skips the role checks. [Model roles at prepare](#model-roles-at-prepare) shows each case.
+Every prompt has five model roles: `default`, `strong`, `small`, `fast`, and `creative`. The Host can select a different model for each role. A role without an entry of its own uses `default`. The run's first step checks each declared context minimum and thinking requirement against the model that fills the role. An empty map leaves every role unfilled and skips these checks. [Model roles at prepare](#model-roles-at-prepare) shows each case.
 
 ## Packs at prepare
 
@@ -415,9 +417,9 @@ On a Host whose only model has a context window of exactly 200000 tokens, the ru
 done
 ````
 
-When prepare builds the run, the Engine fills the five model roles from the role map the run is given, one binding per role, so each role is ready the first time Lua uses it. A role with an entry of its own in the map uses that entry's model, and a role with no entry uses the `default` entry, so a map that holds only a `default` entry fills all five roles with that one model. The Harness gives the run a map with only a `default` entry, the Host's current model, or an empty map when the Host has no model. Every prompt gets all five roles, whether or not it declares them, and `models:` only attaches requirements to them. This prompt attaches requirements to two roles. The `fast` role, declared as `fast: {}`, has an empty set of requirements. The `strong` role needs a window of at least 200000 tokens, and a model whose context window equals a role's `min_context` meets it; only a smaller window falls short. A role with `min_context: 200000` therefore runs on a model whose window is exactly 200000 tokens.
+The Engine builds one binding per role. With only `default` in the map, both `fast` and `strong` use that model. The declaration `fast: {}` accepts any model. The model for `strong` must report a window of at least 200000 tokens. An exact fit passes; a smaller or unknown window fails. If the Host gives `strong` its own entry, that model must meet the minimum.
 
-The run checks a role's requirements against the model that fills that role. With a one-model map, every role is filled by that model, so `fast` and `strong` both read the same model here. A map that gives `strong` an entry of its own, which only a caller that drives the Engine directly passes, checks the `strong` requirement against that model and checks the other roles against the `default` entry's model. A name other than the five roles, or a key other than `min_context` and `thinking`, fails the parse (see [Mistakes inside `models:`](10-models.md#mistakes-inside-models)).
+A name outside the five roles or a key other than `min_context` and `thinking` fails the parse (see [Mistakes inside `models:`](10-models.md#mistakes-inside-models)). Per-call options are checked later, when Lua [derives a handle](10-models.md#deriving-a-handle).
 
 A prompt whose only declaration is a role with no requirements, `models: { fast: {} }`, passes the requirements check when the Host supplies a model. A prompt with no `models:` key passes the role checks on any model; a prompt whose frontmatter declares only `uses: [web]` has that one Pack requirement to meet. When the Host starts a run without a model, the map is empty and every role stays unfilled, so the run skips the role checks. A prompt that never calls a model still runs to completion on such a Host, and a model round fails with `model binding required for section {section}` (see [When the role map is empty](10-models.md#when-the-role-map-is-empty)).
 
@@ -460,7 +462,7 @@ Whether a `thinking` requirement is met depends on the thinking capability of th
 | `thinking: true` | falls short | met | met |
 | `thinking: false` | met | met, with thinking turned off | falls short |
 
-`thinking: true` fails only on a model that never thinks, and `thinking: false` fails only on a model that always thinks, so a model whose thinking is switchable meets both. A `thinking: false` role on a switchable model prepares and runs, with thinking turned off on its requests, and a `thinking: true` role turns thinking on for its requests (see [The thinking switch](10-models.md#the-thinking-switch)).
+The table shows the mode check. Unknown support fails either requirement. The Engine also checks the settings needed to honor the switch. For example, a switchable deployment can require an active default effort to turn thinking on. If the catalog cannot supply it, the role fails before Lua runs. Every handle derived from the role must honor [the thinking switch](10-models.md#the-thinking-switch).
 
 The run checks only `min_context` and `thinking`, the two keys a role can declare. A role that leaves both out, such as `fast: {}`, passes the check on every model, even a 32000-token model that never thinks.
 
@@ -468,13 +470,13 @@ The check covers the `models:` requirements of every listed prompt as well as th
 
 ### The two role lines
 
-A context window below a role's `min_context` shows as this line, with both numbers as plain token counts:
+A window below `min_context` gives this line, with `none` for `{actual}` when the window is unknown:
 
 ````text
 - role '{role}': requires a context of at least {required} tokens; the model filling it provides {actual}
 ````
 
-A failed `thinking` requirement shows as this line, where `{required}` is `thinking: true` or `thinking: false`, and `{actual}` is `Never` when `thinking: true` fails and `Always` when `thinking: false` fails:
+A thinking mode mismatch gives this line, where `{required}` is `thinking: true` or `thinking: false`, and `{actual}` is `Never`, `Always` or `none` for unknown support:
 
 ````text
 - role '{role}': requires '{required}'; the thinking capability of the model filling it is {actual}
@@ -495,7 +497,7 @@ An empty map is a different case. It means the Host has no model, and the run sk
 
 ### Unmet requirements are recorded, then reported
 
-An unmet requirement is one shortfall the model role check finds, recorded when the run is built and reported on its first step rather than raised as an error. Because of that, a model that cannot serve a role never surfaces as an error partway through a run. A role `small` that needs `thinking: false` on a model that always thinks gives exactly one unmet requirement, and the run is refused before any section has run.
+An unmet role requirement stops the run on its first step. A later Lua choice can still fail, for example when a model can think but lacks a particular effort level. See [Model setting errors](16-limits-and-errors.md#model-setting-errors).
 
 The check never repairs. A role that fails a `thinking` or context check stays filled by the same model, and the run's first step refuses the run for that shortfall.
 
@@ -547,8 +549,9 @@ The notice is written for a model to read: concise, factual, and self-contained.
 | `- missing required Pack: {id}` | a bare entry whose Pack id no Pack of the Host has, from any vendor |
 | `- {pack} is unavailable: {reason}` | a declared Pack that the Host has but that cannot serve, a declared `vendor/name` entry the Host lacks, or a bare entry whose Pack id the Host has from another vendor |
 | `- the run's tool catalog or Pack roster names the Pack id {id}, which the Engine reserves` | a catalog tool or a roster Pack under a reserved Pack id, `adhoc` or `dynamic` |
-| `- role '{role}': requires a context of at least {required} tokens; the model filling it provides {actual}` | a role whose `min_context` is above the window of the model filling it |
-| `- role '{role}': requires '{required}'; the thinking capability of the model filling it is {actual}` | a role whose `thinking` requirement the model filling it fails |
+| `- role '{role}': requires a context of at least {required} tokens; the model filling it provides {actual}` | the window is too small or unknown |
+| `- role '{role}': requires '{required}'; the thinking capability of the model filling it is {actual}` | the mode is incompatible or unknown |
+| `- role '{role}': requires '{required}'; {error}` | the settings needed to honor the switch fail validation |
 | `- role 'default': requires a model; the caller's role map has no 'default' entry` | a role map that has entries but lacks one for `default` |
 
 ### Pack lines in the notice
@@ -569,7 +572,7 @@ Each unmet model role requirement gets its own line under the opening line, star
 
 When the context window of the model filling a role is smaller than the role's `min_context`, set at `models.{role}.min_context`, the line is `- role '{role}': requires a context of at least {required} tokens; the model filling it provides {actual}`. The comparison is strict, so a model whose window equals the minimum passes.
 
-An unmet `thinking` requirement gives the line `- role '{role}': requires '{required}'; the thinking capability of the model filling it is {actual}`, where `{required}` is `thinking: true` or `thinking: false`. `{actual}` reads `Never` for an unmet `thinking: true` and `Always` for an unmet `thinking: false`, capitalized as shown, and a `Switchable` model meets both. A role with `thinking: false` on a model that always thinks gives `- role '{role}': requires 'thinking: false'; the thinking capability of the model filling it is Always`.
+The mode mismatch line reads `Never` when a role requires on and `Always` when a role requires off. Unknown context or thinking support reads `none`. When the mode matches but the settings fail, the notice gives the deployment's setting error instead.
 
 Only `min_context` and `thinking` can add these role lines, and the one other model line is the `default` line that [A role map with entries needs a default entry](#a-role-map-with-entries-needs-a-default-entry) describes. The notice lists only the roles that fall short and leaves out roles the model meets. When the Host starts a run without a model, role lines stay out of the notice, because the run skips the role checks.
 

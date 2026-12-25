@@ -1,6 +1,99 @@
 # Models
 
-A prompt never names a concrete model. Every prompt has five model roles, `default`, `strong`, `small`, `fast`, and `creative`, and the Host decides which model fills each one. A run starts on the `default` role's model, so your Lua can run a model round with `models.infer` right away, and it switches to another role or to a model handle when a section needs one. Because a prompt asks for roles rather than models, the same file runs on whatever models the Host provides, and the requirements you attach to a role are checked before any of your Lua runs.
+A prompt asks for a role and the Host chooses the model that fills it. `models.infer(prose)` starts with the Host's `default` model. For a [one-off review](#choosing-effort-for-one-review), pass a handle from `models.get` to the call. To change the model for the rest of the chain, use `models.use`. Both accept the same options.
+
+The Host can connect directly to a provider or local server, or use a Gateway. The same prompt works with either setup when the deployment supports what the prompt asks for. The Host's [catalog](#the-model-catalog) describes those capabilities. For the short reference, run `runvil doc engine/models`.
+
+## Choosing effort for one review
+
+Here is the bundled `review-effort.md`. It needs a `strong` model with named effort levels and room for a 32768-token reply and the input.
+
+````markdown
+---
+name: review_effort
+description: Ask for the highest supported review effort without switching the current model.
+runvil: 0
+---
+
+## Review
+
+Review the following draft for one important omission. Answer in one sentence.
+
+```lua
+local review = models.get("strong", { effort = "highest", max_tokens = 32768 })
+messages:user(prose .. "\n" .. (args.text or "Release the build once testing finishes."))
+models.loop(review)
+return messages[#messages].content
+```
+````
+
+`models.get` checks the request and returns an immutable handle. `models.loop(review)` uses it for the whole conversation, including any tool rounds. The last assistant record holds the answer. A following `models.infer(prose)` still uses the chain's original model.
+
+`highest` means the last active level in this deployment's ordered list. On a route offering `low`, `medium`, `high`, `review.effort` reads `high`. On one that also offers `xhigh` last, the same prompt gets `xhigh`. `lowest` picks the first active level. Every other name is literal and case-sensitive: `max` must actually be offered, and `minimal` still permits thinking. Use `thinking = false` for off.
+
+## Choosing a thinking budget
+
+Some deployments accept a number of reasoning tokens. Here `fast` needs a native budget that includes 4096 and a generation limit that allows 12288. The bundled `budgeted-draft.md` makes two calls:
+
+````markdown
+---
+name: budgeted_draft
+description: Use a native reasoning budget for drafting and restore normal reasoning for editing.
+runvil: 0
+---
+
+## Draft
+
+Write a short announcement of a maintenance window. Include start time and duration.
+
+```lua
+local draft = models.get("fast", { thinking_budget = 4096, max_tokens = 12288 })
+local text = models.infer(draft, prose .. "\n" .. (args.text or "Monday, 12:00 UTC, 20 minutes."))
+local edit = models.get(draft, { thinking = "default" })
+return models.infer(edit, "Shorten this to one sentence, keeping both times:\n" .. text)
+```
+````
+
+The first call asks for a reasoning budget, not an exact count or a spending limit. `max_tokens` caps each generation, including reasoning where the provider counts it. On such a route the budget comes out of the cap. A budget of 4096 does not add 4096 tokens to a cap of 12288.
+
+The second call keeps the same model and cap. `thinking = "default"` restores the role's requirement, or the deployment's default when the role leaves thinking open. `draft` keeps its budget. The [option rules](#deriving-a-handle) apply equally to `models.get` and `models.use`.
+
+## Moving a review to another deployment
+
+Suppose you prefer `xhigh` but would accept `high`. The bundled `review-portable.md` uses a smaller output cap and tests just that choice before sending anything:
+
+````markdown
+---
+name: review_portable
+description: Prefer xhigh for a review and accept high when the model lacks that level.
+runvil: 0
+models:
+  strong:
+    min_context: 16384
+---
+
+## Review
+
+Give one practical way to verify the following claim. Answer in one sentence.
+
+```lua
+local base = models.get("strong", { max_tokens = 4096 })
+local ok, review = pcall(models.get, base, { effort = "xhigh" })
+if not ok then
+    local err = review
+    if type(err) == "table" and err.reason == "unsupported_setting" and err.name == "effort" then
+        review = models.get(base, { effort = "high" })
+    else
+        error(err)
+    end
+end
+return models.infer(review, prose .. "\n" .. (args.text or "The patch makes startup faster."))
+```
+````
+
+The Host can bind `strong` to a smaller deployment on the next run. For example, a local server running a model at 32768 tokens must report that window even if the weights support more. With a shared window the 4096-token cap leaves at most 28672 tokens for input. An independent input window keeps its full size. The `models.infer` call above checks the settings but sends your input as written. Only `models.loop` runs [the context precheck](11-conversations.md#the-context-precheck) and automatically compacts the conversation.
+
+The role check runs before Lua. The cap is checked outside `pcall`. That leaves only the exact effort choice inside it. A rejected selection makes no model request. Together, `reason = "unsupported_setting"` and `name = "effort"` mean the deployment offers active levels but lacks `xhigh`. The fallback tries `high` once, keeps the cap and lets a second failure surface. If only `xhigh` will do, ask for it directly. See [Model setting errors](16-limits-and-errors.md#model-setting-errors) for the other reasons.
 
 ## Model roles instead of models
 
@@ -36,36 +129,37 @@ A model role is a name for a kind of model a prompt can ask for. There are exact
 | `fast` | the lowest-latency model |
 | `creative` | a model for open-ended writing |
 
-The names are only hints. The Engine does not enforce any of those meanings, and a role is only a name that the [Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host) maps to a model. The prompt never says which model that is, so the same prompt runs on whatever models the Host provides.
+The names are hints. The [Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host) maps each role to a model. For example, `strong` alone tells you nothing about which effort levels the deployment accepts.
 
-The Host passes one map from role to model. A role with no entry of its own uses the `default` entry, so a Host that gives one model, as the Harness does with the model the Host selected, fills all five roles with that model. [How the Host fills and checks roles](#how-the-host-fills-and-checks-roles) covers the map and the checks. Role names are lowercase and exact, so `Strong` is not a role.
+The Host passes one map from role to model. A role with no entry of its own uses the `default` entry, so a Host that gives one model fills all five roles with that model. [How the Host fills and checks roles](#how-the-host-fills-and-checks-roles) covers the map and the checks. Role names are lowercase and exact, so `Strong` is not a role.
 
 You attach requirements to a role in the frontmatter, such as a context minimum, under `models:`. A role declares only two keys, `min_context` and `thinking`, and each is a requirement on whichever model fills the role. [Declaring roles under `models:`](#declaring-roles-under-models) covers both keys.
 
-The Host's list of models stays with the Host. A prompt's roles draw only on the models the Host's map gives them, so those are the only models a prompt reaches.
+To inspect other models the Host makes available, use [`models.available()`](#the-model-catalog). A catalog handle describes a deployment directly. Use a role handle when you need that role's requirements.
 
 ### The `models` global
 
 The `models` global is the table your Lua uses to choose and run models. Every section has it, and it is reserved as an [Engine global](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals). You can reach it from the Lua of every section and from a [library](03-blocks-and-prose.md#sharing-code-with-require). That includes the [preamble](02-file-structure.md#the-preamble), the text between the frontmatter and the first heading, which is the first top-level section when it holds Lua.
 
-The table holds six functions. `models.use` selects a role or a handle, `models.get` returns a model handle without selecting it, `models.current` returns a handle for the model in use, `models.infer` runs one model round, and `models.loop` and `models.compact` are taught with conversations:
+`models.get` and `models.use` both take a role name or a handle followed by an optional table. Only `models.use` changes the chain's current model.
 
 | Function | Where it is taught |
 |---|---|
 | `models.use` | [Selecting a role with `models.use`](#selecting-a-role-with-modelsuse) |
 | `models.get` | [Getting handles with `models.get`](#getting-handles-with-modelsget) |
 | `models.current` | [Reading the current model with `models.current`](#reading-the-current-model-with-modelscurrent) |
+| `models.available` | [The model catalog](#the-model-catalog) |
 | `models.infer` | [Running a round with `models.infer`](#running-a-round-with-modelsinfer) |
 | `models.loop` | [Starting a conversation](11-conversations.md#starting-a-conversation) |
 | `models.compact` | [Compacting on demand with `models.compact`](11-conversations.md#compacting-on-demand-with-modelscompact) |
 
 The `models` table is in place with the other Engine globals before any block runs, so any block, its top-level statements included, calls it directly with no `require` and no setup line. The block in `hello` uses it that way.
 
-The roles are fixed, and Lua never creates or binds one, so the `models` table cannot add a role. `models.use` and `models.get` take one of the five role names, and any other name is an error that lists the five (see [Rejected calls](#rejected-calls)). The run fills its roles before any Lua runs, and every section, the preamble included, reads that same set, so the same roles work in every section.
+When the target of `models.use` or `models.get` is a string, it must name a role. Any other name gives an error that lists the five roles (see [Rejected calls](#rejected-calls)). The run fills its roles before any Lua runs, and every section, the preamble included, reads that same set.
 
 ### When a prompt needs a role
 
-A prompt can leave roles out and still run a model round. A run starts on the `default` role, so `models.infer(prose)` runs on the Host's `default` model, as `hello` does. A prompt names a role in two cases: it attaches a requirement to a role under `models:`, or it switches to another role with `models.use`.
+A run starts on `default`, so `hello` can leave roles out. Name a role under `models:` to attach a requirement, in `models.get` to get a handle or in `models.use` to switch the chain.
 
 A section has no model only when the Host gave the run none. This prompt leaves roles out, and on a Host that gave no model its round fails:
 
@@ -150,12 +244,12 @@ done
 
 The `models:` key is optional. When it is there, it holds a map from role name to that role's declaration, with one entry per role the prompt attaches requirements to. Here it declares two roles, `strong` and `fast`. A role accepts exactly two keys, `min_context` and `thinking`, and each one is optional. One role can use both, as `strong` does, and `fast` sits beside it with only `thinking`.
 
-Declaring a role does not select it. The run still starts on the `default` role, and a section runs on `strong` only after `models.use('strong')`. The requirements are checked at the run's first step whether or not the prompt ever selects the role.
+Declaring a role does not select it. The run still starts on `default`. Pass `models.get('strong')` to a call or select `strong` with `models.use('strong')`. The run checks the requirements at its first step whether or not the prompt ever selects the role.
 
 | Key | What it takes | When you leave it out |
 |---|---|---|
 | `min_context` | a whole number of tokens from 1 to 4294967295 | a context window of any size passes |
-| `thinking` | `true` or `false` | any thinking mode passes, and the role leaves the thinking switch out of its requests |
+| `thinking` | `true` or `false` | any thinking mode passes; Lua can choose a supported setting |
 
 Each prompt's `models:` key applies to its own sections. That matters when a prompt runs another prompt with [`execute`](08-jump-and-call.md#executing-another-prompt), where the first is the caller and the second is the executed prompt: a role's thinking switch in a section is the one that the section's own prompt declares (see [The thinking switch](#the-thinking-switch)), and the requirements of both prompts are checked at the run's first step (see [What the run checks](#what-the-run-checks)).
 
@@ -177,11 +271,11 @@ A role name means the same thing in every prompt, and the model that fills it is
 
 `min_context` takes a whole number of tokens from 1 to 4294967295, and any other value fails the parse with a `Frontmatter` error. The smallest minimum you can write is 1, so a role that takes any window leaves the key out. With `min_context` left out, or set to null, the role accepts a context window of any size.
 
-Parsing a `models` declaration checks only its shape. The checks against a real model happen at the run's first step, after the version check and the argument check, once the Host's models fill the roles, and any shortfall refuses the run there. So a prompt declaring `strong` with `min_context: 200000` parses cleanly, and only a run whose model for `strong` has a smaller window refuses it, with `role 'strong': requires a context of at least 200000 tokens` (see [The context check](#the-context-check)).
+Parsing a `models` declaration checks only its shape. At the run's first step, a bound model with a smaller or unknown window fails the [context check](#the-context-check). `min_context` compares the reported window before any space is set aside for a reply.
 
 ### The `thinking` key
 
-`thinking` takes `true` or `false`. `thinking: true` requires a model that can think and turns thinking on for the role's requests, and `thinking: false` requires a model that can run with thinking turned off and turns it off for the role's requests. With the key left out, a model of any thinking mode can fill the role, and the role leaves the thinking switch out of its requests. Any other value, such as a string or a number, fails the parse with a `Frontmatter` error. [The thinking requirement](#the-thinking-requirement) covers which models meet each value and what the switch does.
+`thinking: true` requires thinking on for the role's requests. `thinking: false` requires actual off. Leave the key out to accept the deployment's default or choose a supported setting in Lua. The string `"default"` belongs in Lua only. Putting it in frontmatter, or adding `effort` or `thinking_budget` to a role, fails the parse with a `Frontmatter` error.
 
 ### Flow style
 
@@ -244,21 +338,20 @@ The `fast` role declares `thinking: false`, so the run checks that the model fil
 
 ### Thinking modes
 
-Every model has exactly one of three thinking modes: it never thinks, it always thinks, or it can switch thinking on and off per request. The mode belongs to the model, separate from the role's thinking switch described below. A model's thinking mode is spelled in lowercase as `never`, `always`, or `switchable`, and the requirements notice names the two fixed modes `Never` and `Always`.
+`thinking_mode` describes what the deployment supports. `thinking` describes the choice on a handle. These are the mode checks, before checking any level or budget required to turn thinking on:
 
 | Thinking mode | What the model does | `thinking: true` | `thinking: false` |
 |---|---|---|---|
 | `never` | always runs with thinking off | refused | met |
-| `always` | always emits thinking tokens | met | refused |
+| `always` | runs with thinking enabled | met | refused |
 | `switchable` | lets each request turn thinking on or off | met, with thinking on | met, with thinking off |
+| `nil` | support is unknown | refused | refused |
 
-A model in thinking mode `never` always runs with thinking off, so a role with `thinking: true` on it refuses the run with the message `requires 'thinking: true'; the thinking capability of the model filling it is Never`. A model in thinking mode `always` always emits thinking tokens, so a role with `thinking: false` on it refuses the run with the message `requires 'thinking: false'; the thinking capability of the model filling it is Always`. A model in thinking mode `switchable` lets each request turn thinking on or off, so a role with `thinking: false` on it runs and sends its requests with thinking off.
+Enabling thinking asks the deployment to reason. The amount of work and whether any reasoning text comes back are separate questions. `models.infer` returns the visible reply.
 
 ### The thinking switch
 
-A role's `thinking` value sets its thinking switch, the thinking setting that every request on the role sends. `thinking: true` asks for thinking on in every request, and `thinking: false` asks for thinking off. A role that leaves `thinking` out leaves the switch unset, so its requests omit the thinking setting, and the model's own thinking default stays in place.
-
-The switch is fixed once per run from the role's declaration, when the run fills its roles. Every round on the role sends that same switch, even when `models.use` sets sampling options, which change only `temperature` and `max_tokens` (see [Sampling options on `models.use`](#sampling-options-on-modelsuse)). A handle for the role reads the switch back as its `thinking` field (see [The nine handle fields](#the-nine-handle-fields)).
+A role's `thinking` requirement applies to every handle derived from it. With `thinking: true` you can choose an active level the deployment supports, but `thinking = false` conflicts with the role. Resetting the handle with `thinking = "default"` still leaves thinking on. When the role leaves the switch open, the deployment decides until Lua makes a choice.
 
 The declaration that sets the switch is the one in the prompt whose section makes the round. In an executed prompt, a role has the switch that the prompt's own `models:` declares, whatever its caller declares for that role. When the caller declares `strong` with `thinking: false` and the executed prompt declares no `strong`, `models.get('strong').thinking` reads `false` in the caller's sections and `nil` in the executed prompt's, and the caller reads `false` again after the `execute` (see [What crosses an execute](08-jump-and-call.md#what-crosses-an-execute)).
 
@@ -299,14 +392,11 @@ On a Host whose map has only a `default` entry, for a model with a context windo
 
 The models that fill a prompt's roles come from the Host, not from the prompt file. The Host supplies a model catalog, its list of available models, in which each model is described by its model info and named by a model id, and it passes the run a role map that names a model for each role it fills (see [The role map](#the-role-map)).
 
-Each model's info holds a description, a context window, a thinking mode, and an optional provider id alongside its model id. The description, context window, and provider id show up on a model handle as `description`, `context`, and `provider` (see [Model handles](#model-handles)), and the thinking mode is what a role's `thinking` requirement is checked against (see [Thinking modes](#thinking-modes)):
+`models.available()` returns an array of handles in catalog order. `models.available('chat')` includes only entries marked `chat`. The other filters are `embedding`, `classifier`, `speech`, `transcription`, `image`, and `video`. A catalog handle's `name` is `server/name`. Pass the handle itself to `models.get` or `models.use`; a string in that position names a role.
 
-- The description is prose that describes the model.
-- The context window is a size in tokens. It is always at least one token and at most 4294967295 tokens, the largest unsigned 32-bit value, with windows such as 131072 and 8192 tokens.
-- The thinking mode is `never`, `always`, or `switchable`, as [Thinking modes](#thinking-modes) explains.
-- The provider id is present only when the catalog names one, and is absent otherwise.
+The [handle fields](#handle-fields) describe the deployment the Host made available for this run. A direct endpoint such as a local Unsloth server can have different limits from another endpoint serving the same model. Ordinary inference can use provider defaults even when the catalog leaves reasoning support unknown. Requesting a specific thinking mode on that deployment fails.
 
-A catalog keeps its models in the order the Host gives them. Each model id in a catalog names exactly one model, so every available model has an id of its own.
+For a recorded run the Harness restores the saved catalog and roles. When inspecting a journal, distinguish the requested setting, such as `highest`, from the effective level, such as `high`. Replay compares both, so replacing `highest` with `high` can change the recorded request even if the same level wins. If a live continuation conflicts with the saved deployment, restore that deployment or start a fresh run. `models.get` in the resumed prompt still reads the saved catalog. See [Rust Inference](../reference/inference.md) for direct setup and the request API.
 
 ### Model ids
 
@@ -340,7 +430,7 @@ The gap is the caller's, not the prompt's, so the message ends without a locatio
 
 Every role gets a binding of its own, named for the role, even when the `default` entry fills it. A handle from `models.get('strong')` reads `strong` for `name` whether `strong` has an entry of its own or falls back to `default`, and its `model_id` is the name part of whichever model fills it.
 
-The Harness passes a map with only a `default` entry, the one model the Host selected, and passes an empty map when the Host selected none. Every role is then filled by that one model, so the roles differ only in their requirements and thinking switch. Where an example in this chapter prints a `model_id`, a one-model map prints the same id for every role, and a map that gives `strong` its own model prints two ids.
+The Harness accepts separate Host choices for each role. An explicit `default` wins, followed by the Host's selected model, then the first catalog entry when the Host leaves the choice open. A one-model map gives every role the same `model_id` but each keeps its own requirements.
 
 A role is served by the model that fills it, so a request made on the role goes to that model. A model request names the model by the name part of its id only. A request on a role filled by `gateway/m` sends `"model": "m"`, not the role name and not `gateway/m`, and a model filling a role as `gateway/fast` is requested as `fast`. The role's model handle reads back the same name part as `model_id`.
 
@@ -350,7 +440,7 @@ The run fills its roles once, when it is built, and keeps that fill for its whol
 
 A role's `min_context` and `thinking` are requirements, and at the run's first step, before any section runs, the run checks every declared requirement against the model that fills the role. A role's own entry in the map fills it, and the `default` entry fills every other role, so a requirement on a role with no entry of its own is checked against the `default` model. These two checks are the only role requirements that can refuse the run, and the run makes them only when the Host's map has a `default` entry. A role the prompt does not declare, or declares as `{}`, accepts any model, so it always passes and the notice leaves it out.
 
-An unmet requirement is one shortfall in the refusal that ends the run on its first step with error code `requirements_unmet`, before it reports `run_started` (see [The requirements notice](04-how-a-prompt-runs.md#the-requirements-notice)). The run checks a role's `min_context` and its `thinking` as two separate checks, so a role can fail only one of them, and a role that fails both gets one notice line for its context and another for its thinking:
+An unmet requirement ends the run on its first step with error code `requirements_unmet`, before it reports `run_started` (see [The requirements notice](04-how-a-prompt-runs.md#the-requirements-notice)). The run checks `min_context` and `thinking` separately. A role that fails both gets one notice line for its context and another for its thinking:
 
 ````markdown
 ---
@@ -384,7 +474,7 @@ The check covers every prompt the parse read: the run's own prompt, and each pro
 
 ### The context check
 
-At the run's first step, after the version check and the argument check, a role's `min_context` is read as a token count and compared with the context window of the model that fills the role. The minimum is inclusive: a model whose window is at least the minimum, including exactly equal to it, meets the requirement. So `min_context: 200000` passes on a 200000-token model, `min_context: 100000` passes on a 200000-token model, and only a smaller window leaves the requirement unmet.
+The minimum is inclusive: `min_context: 200000` passes on a deployment with a reported window of exactly 200000 tokens. An unknown window fails the check with `none` for the actual size. A fallback estimate used to plan a request cannot satisfy this requirement.
 
 When a role's `min_context` is above the filling model's context window, the run records an unmet context-minimum requirement that names the role and gives the required and actual sizes, and the run is refused on its first step. The line takes this form:
 
@@ -396,17 +486,13 @@ So `strong` with `min_context: 200000` on a 32000-token model is refused with re
 
 ### The thinking check
 
-The `thinking` requirement is a check against the filling model's thinking mode: when the mode does not match what the role asks for, the role is unmet and the run is refused on its first step. Both lines take this form, where `{required}` is `thinking: true` or `thinking: false` and `{actual}` is `Never` or `Always`, the notice's spelling of the modes `never` and `always`:
+When the deployment cannot honor the switch, `{required}` is `thinking: true` or `thinking: false` and `{actual}` is `Never`, `Always` or `none` for unknown support:
 
 ````text
 - role '{role}': requires '{required}'; the thinking capability of the model filling it is {actual}
 ````
 
-A role with `thinking: true` is unmet only on a model whose thinking mode is `never`, which refuses the run with the line `- role '{role}': requires 'thinking: true'; the thinking capability of the model filling it is Never`. An `always` or `switchable` model satisfies it, so a role with `thinking: true` runs on an `always` model.
-
-A role with `thinking: false` is unmet only on a model whose thinking mode is `always`, which refuses the run with the line `- role '{role}': requires 'thinking: false'; the thinking capability of the model filling it is Always`. So `models: { small: { thinking: false } }` on an `always` model reports role `small` unmet, with required `thinking: false` and actual `Always`.
-
-A `switchable` model, whose thinking can be turned on or off per request, satisfies both `thinking: true` and `thinking: false`, and it is asked to turn thinking on or off to match the role.
+The Engine also checks what the deployment needs to honor the switch. For example, if turning thinking on requires a default effort, that default must be known and active. A missing default or an invalid required budget gives a notice with the setting error after the requirement. A section's `pcall` can catch a rejected Lua option, but this check runs before the section starts.
 
 ### When the role map is empty
 
@@ -660,7 +746,7 @@ Roles are filled before a section's Lua runs, and `models.use` chooses among tho
 
 ### Changing the selection within a section
 
-Calling `models.use` again partway through a section succeeds and replaces the earlier selection, because the selection is read when each round starts. In `tagline`, this one section could replace `Draft` and `Critique`:
+Calling `models.use` again partway through a section replaces the selection for subsequent calls. A running `models.loop` keeps the model and settings it started with. In `tagline`, this one section could replace `Draft` and `Critique`:
 
 ````markdown
 ## Review
@@ -681,7 +767,7 @@ Selecting the same role again is allowed, and a plain re-selection clears the ea
 
 `models.use(handle)` selects the model a handle was made for, which is how you return to a model you saved. The handle's own frozen binding is used as it is, so `models.use(previous)` puts the chain back on the model and the options `previous` was made with (see [Reading the current model with `models.current`](#reading-the-current-model-with-modelscurrent)).
 
-Options passed with a handle go on top of the handle's own settings. Each option that is set replaces the handle's value, and each option that is left out keeps it:
+The output cap and temperature inherit separately. On a deployment that accepts this temperature and cap:
 
 ````markdown
 ## Main
@@ -699,6 +785,27 @@ return tostring(h.temperature) .. '|' .. tostring(h.max_tokens)
 
 A role name starts from the role's own binding, where both sampling options are unset, so `models.use('strong')` clears the options an earlier call set. [How long sampling options last](#how-long-sampling-options-last) covers that rule.
 
+### Deriving a handle
+
+`models.get(target, options)` and `models.use(target, options)` start from the same place: the original binding for a role name, or the settings already on a handle. Each returns a new handle. An omitted option or a `nil` value leaves the choice to inheritance.
+
+````lua
+local base = models.get('strong', { max_tokens = 4096 })
+local deep = models.get(base, { effort = 'highest' })
+local shorter = models.get(deep, { max_tokens = 2048 })
+local light = models.get(shorter, { effort = 'lowest' })
+local usual = models.get(light, { thinking = 'default' })
+````
+
+Here `shorter` keeps `deep`'s effort. `light` keeps the 2048-token cap but asks for the lowest active effort. `usual` keeps that cap and returns to the role's normal reasoning settings. Passing `usual` to `models.use` selects it. All the earlier handles still work as before.
+
+`thinking`, `effort` and `thinking_budget` form one group. Supplying any of them replaces the entire inherited group. For example, setting an effort on a budgeted handle drops the earlier budget. Setting `effort = nil` alone leaves the budget in place.
+
+- `thinking = true` requests the deployment's supported on mode. It can select a required active level or native budget. `thinking = false` requires actual off.
+- `effort` or `thinking_budget` normally requests thinking on. A deployment that controls response effort independently can honor effort with thinking off. A budget always needs thinking on.
+- `thinking_budget` takes a whole number from 1 to 4294967295 within the advertised bounds. Some deployments require a generation cap strictly greater than the budget. Supply both effort and budget in the same table only when the deployment honors both independently. Runvil never converts levels to token counts.
+- `thinking = "default"` must be the only reasoning choice in the table. You can still set `temperature` or `max_tokens` alongside it. The role's [thinking requirement](#the-thinking-requirement) remains binding.
+
 ### Which model a round uses
 
 A round that names no model runs on the chain's current model, which is picked in a fixed order:
@@ -715,11 +822,11 @@ A `models.use` selection lasts until the next `models.use` in its chain. It reac
 
 The chain's effective model is the selected role's or handle's binding with the `models.use` options applied on top. The options shape the chain's rounds alone, and the role itself stays unchanged, so after `models.use('strong', { temperature = 0.5, max_tokens = 64 })`, `models.get('strong')` still reads `temperature` and `max_tokens` as `nil`.
 
-`models.use` takes at most two arguments: a target and an optional options table such as `{ temperature = 0, max_tokens = 256 }`. With the table left out, or `nil` passed, a role name starts with both sampling options unset and a handle keeps its own settings. [Sampling options on `models.use`](#sampling-options-on-modelsuse) covers each option.
+`models.use` takes at most two arguments: a target and an optional options table such as `{ temperature = 0, max_tokens = 256 }`. With the table left out, or `nil` passed, a role name starts with both sampling options unset and a handle keeps its own settings. See [Deriving a handle](#deriving-a-handle) for reasoning choices and [Sampling options on `models.use`](#sampling-options-on-modelsuse) for temperature and output limits.
 
 ### Rejected calls
 
-Every rejection from `models.use` and `models.get` is raised at the call site as an error value of kind `lua` whose message is the file and line of the call, then the rejection text, then the fixed prose for a Lua runtime failure, so [`pcall`](05-lua-environment.md#raising-and-catching-errors) can catch it and `tostring(err)` gives that message:
+[`pcall`](05-lua-environment.md#raising-and-catching-errors) catches a rejected selection at the call site. An unknown role is an ordinary Lua runtime error:
 
 ````markdown
 ---
@@ -753,11 +860,11 @@ In the first row, `{type}` is the Lua type name of the value given, where intege
 
 `models.use` checks its target first and its options second, and it records the selection only after every check passes. So an unknown role name is reported even when the options are also bad, and a rejected call leaves the chain's current model unchanged. [Sampling option errors](#sampling-option-errors) lists the option messages.
 
-An uncaught `models.use` rejection ends the run with error code `lua_runtime`, like any other Lua runtime failure.
+An unknown role gives `lua_runtime`. An invalid setting gives `kind = "lua"` and `code = "invalid_value"`. For an effort fallback, check both [`reason` and `name`](16-limits-and-errors.md#model-setting-errors), as in [Moving a review to another deployment](#moving-a-review-to-another-deployment).
 
 ## Sampling options on `models.use`
 
-You can set the sampling temperature and the reply token cap for the model rounds that follow a `models.use` call.
+Use `models.use` to set the sampling temperature and reply cap for subsequent calls, or `models.get` to set them on a handle. The examples here assume a deployment that accepts these settings.
 
 ````markdown
 ---
@@ -781,7 +888,7 @@ return models.infer(prose)
 
 The prologue selects the `default` role and passes `models.use` a second argument, an options table. The epilog's model round then asks the model for a temperature of 0.3 and caps its reply at 256 generated tokens, and the reply becomes the run result.
 
-The `temperature` and `max_tokens` keys are the sampling options: the two settings a `models.use` call can attach to its selection. They come only from `models.use`, because a model role declared under `models:` holds only its two requirement keys (see [Declaring roles under `models:`](#declaring-roles-under-models)). A model round with both options unset leaves the temperature and the token cap out of its request.
+With these settings omitted, the provider chooses its defaults, except when the transport requires an explicit output cap. In that case Runvil supplies the required cap. The handle shows your requested `max_tokens` and `temperature`, so an omitted cap can read `nil` even when the transport sends one.
 
 ### Reading sampling options back
 
@@ -802,7 +909,7 @@ return tostring(h.temperature) .. '|' .. tostring(h.max_tokens)
 
 `models.use` still selects `default`, and the model handle it returns reads the options back as `h.temperature` and `h.max_tokens` (see [Model handles](#model-handles)). The options apply both to model rounds on the selection and to rounds on that handle.
 
-An option you leave out stays unset, and the handle reads it as `nil`:
+Starting from a role, an omitted sampling option reads as `nil`:
 
 ````markdown
 ## Write
@@ -817,7 +924,7 @@ return tostring(h.temperature == 0) .. '|' .. tostring(h.max_tokens)
 true|nil
 ````
 
-Rounds on this selection ask the model for a temperature of 0 and leave the token cap out. `0` is an accepted temperature, and an integer works as well as a float, so `temperature = 0`, `temperature = 1`, and `temperature = 0.7` are all valid.
+Rounds on this selection ask for a temperature of 0 and use the normal output limit. Lua accepts an integer or a float. A deployment can set a lower temperature ceiling, refuse the control or require thinking off.
 
 ### How long sampling options last
 
@@ -836,20 +943,20 @@ The second `models.use` call selects `default` again and passes the role alone, 
 Sampling options follow these rules:
 
 - The options stay on the chain's selection. They apply to every following model round in the chain that names no model, in this section and in the sections after it, such as `models.infer(prose)` and each round of a `models.loop` conversation (see [Starting a conversation](11-conversations.md#starting-a-conversation)), until the next `models.use` call replaces the selection. A `call` child, a spawned task, and a fanout arm start on a copy of the parent's selection with its options, and their own `models.use` calls never reach the parent (see [Children and fanout arms](#children-and-fanout-arms)). A prompt run with `execute` starts on the `default` role with both options unset.
-- A later plain `models.use(role)`, which passes the role alone, clears the options an earlier call set. The handle from `models.use('default')` reads `nil` for both `temperature` and `max_tokens`, and the chain's following rounds leave both out.
+- A later plain `models.use(role)` starts from the role again. The handle from `models.use('default')` reads `nil` for both `temperature` and `max_tokens`.
 - The handle a `models.use` call returns keeps that call's options for every round on it, `models.infer(h, prompt)` and each round of `models.loop(h)`, even after a later `models.use` changes the chain's selection.
-- The options do not apply to a handle from `models.get`, because it describes the role's own settings, and they shape only the chain's effective model (see [The effective model](#the-effective-model)). A round on `models.get('strong')` sends only the role's thinking switch, with the temperature and the token cap left out (see [The thinking switch](#the-thinking-switch)).
+- `models.get('strong')` starts fresh from the role. `models.get(models.current(), { max_tokens = 2048 })` instead keeps the current temperature and reasoning choices on a new handle.
 
 ### Sampling option values
 
-The options table names only `temperature` and `max_tokens`, written as string keys. The second argument of `models.use` is either that table or `nil`, and leaving it out or passing `nil` keeps the target's own settings.
+The same options table accepts [reasoning settings](#deriving-a-handle) and these sampling settings. Keys are strings.
 
 | Option | Accepted values | Sent as | Read back as |
 | --- | --- | --- | --- |
 | `temperature` | A finite number from 0.0 to 2.0 inclusive, such as `0`, `0.7`, or `2.0` | The sampling temperature | `h.temperature`, a number |
 | `max_tokens` | A whole number from 1 to 4294967295, written as a Lua integer or an integral float such as `1024.0` | The response token limit | `h.max_tokens`, a positive integer |
 
-The `temperature` value goes out as the sampling temperature on the chain's model requests, so `temperature = 0` asks the model for a temperature of 0. The `max_tokens` value goes out as the response token limit, so `max_tokens = 256` caps the reply at 256 generated tokens.
+The cap applies per model request, including each round of a loop. It must fit `max_output` when known and leave room for input in a shared window. See [The output reserve](11-conversations.md#the-output-reserve).
 
 ### Sampling option errors
 
@@ -865,20 +972,14 @@ return models.infer('Write a slogan for a bakery.')
 ```
 ````
 
-When `var.options` holds a valid options table or `nil`, the block makes its round. When it holds a string, `pcall` catches an error value whose `kind` is `lua` and whose `tostring` is the message, and the block returns this, with the line of the `pcall(models.use, ...)` call:
-
-````text
-lua: {file}:{line}: models.use options must be a table, got string. The Lua code failed at runtime. Fix the code at this location.
-````
-
-Every sampling option error is an error value of kind `lua` raised by `models.use`, which `pcall` catches the same way (see [Raising and catching errors](05-lua-environment.md#raising-and-catching-errors)):
+With a valid table or `nil` in `var.options`, the block makes its round. A string instead of a table fails at selection. `models.get` checks the same options and names itself in the message. These are examples of the details reported:
 
 | Problem | Message |
 | --- | --- |
 | The second argument is neither a table nor `nil` | `models.use options must be a table, got {type}` |
-| The options table is a [weak table](05-lua-environment.md#weak-tables) | `models.use options must not be a weak table, one whose metatable sets __mode: the entries the collector leaves in it are not the same in two runs` |
+| The options table is an unreadable [weak table](05-lua-environment.md#weak-tables) | `models.use options cannot be read ({detail})` |
 | A key is not a string, including a positional entry | `models.use option names must be strings, got {type}` |
-| A string key other than `temperature` or `max_tokens` | `models.use option "{other}" is unknown: expected temperature or max_tokens` |
+| An unknown option | `models.use option "{other}" is unknown: expected temperature, max_tokens, thinking, effort or thinking_budget` |
 | `temperature` is not a number | `models.use option temperature must be a number, got {actual}` |
 | `temperature` is NaN or infinite | `models.use option temperature must be finite, got {actual}` |
 | `temperature` is below 0.0 or above 2.0 | `models.use option temperature {value} is outside the supported range [0.0, 2.0]` |
@@ -918,37 +1019,38 @@ strong|claude-sonnet-4-6|true
 
 `models.get('strong')` returns the `strong` role's handle (see [Getting handles with `models.get`](#getting-handles-with-modelsget)), and the block reads three of its fields to inspect the role without running a model round.
 
-A model handle is the value that `models.use`, `models.get`, and `models.current` all return. It is frozen Lua userdata whose read-only fields describe the role and model it stands for. Those fields are all it has. You run a model round on a handle by passing it to `models.infer(model, prompt)` (see [Running a round with `models.infer`](#running-a-round-with-modelsinfer)), you start a conversation on it with `models.loop(model)`, and you compact `messages` on it with `models.compact(model)` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
+A model handle is frozen Lua userdata. `models.use`, `models.get` and `models.current` each return a handle, and `models.available` returns an array of them. Pass a handle first to `models.infer(model, prompt)`, `models.loop(model)`, `models.compact(model)` or [`tasks.fanout(model, worker, collection)`](14-fanout.md#running-arms-on-a-model).
 
-### The nine handle fields
+### Handle fields
 
-A model handle has exactly nine fields, all read-only:
+Read the selection to find out what a call will ask for. `nil` for a reasoning choice leaves that choice to the deployment.
 
 | Field | What it reads |
 | --- | --- |
-| `name` | The role name, as a string |
-| `label` | The role name, the same string as `name` |
-| `model_id` | The name part of the filling model's model id, such as `claude-sonnet-4-6` |
-| `description` | The filling model's catalog description, which can be empty |
-| `context` | The filling model's context window in tokens, a positive integer such as `8192` |
-| `provider` | The provider id the model catalog records for the filling model, or `nil` |
-| `thinking` | `true` for a role declared `thinking: true`, `false` for `thinking: false`, `nil` for a role that leaves the key out |
-| `temperature` | The `temperature` option from `models.use`, a number, or `nil` |
-| `max_tokens` | The `max_tokens` option from `models.use`, a positive integer, or `nil` |
+| `thinking` | Resolved on (`true`), off (`false`) or `nil` |
+| `effort` | Resolved literal level, such as `high`, or `nil` |
+| `thinking_budget` | Selected native reasoning budget in tokens, or `nil` |
+| `temperature` | Requested or inherited temperature, or `nil` |
+| `max_tokens` | Requested or inherited generation cap, or `nil` |
 
-`name` and `label` always hold the same string: the role name the handle was obtained by. A handle from `models.get('strong')` or `models.use('strong')` reads `strong` for both. The role name stays the role name whatever model fills the role, so `models.get('strong').name` reads `strong` even when the `default` entry fills `strong`.
+These fields describe the model and its capabilities. They stay the same when you derive a handle:
 
-`model_id` holds only the name part of the filling model's model id, such as `claude-sonnet-4-6` for a role filled by `gateway/claude-sonnet-4-6` (see [Model ids](#model-ids)), never the server namespace and never the role name. When the Host fills several roles with one model, as it does with a map that holds only a `default` entry, every role's handle reads the same `model_id`, and the `name` and `thinking` fields show how the roles differ (see [The role map](#the-role-map)).
+| Field | What it reads |
+| --- | --- |
+| `name`, `label` | The same string: the role name even on fallback, or `server/name` on a catalog handle |
+| `model_id` | The name part of the [model id](#model-ids) |
+| `description` | The catalog description, possibly empty |
+| `provider`, `kind` | Provider id and workload kind, each `nil` when unknown |
+| `images`, `voices` | A boolean for image input and an array of voice names |
+| `thinking_mode` | `always`, `never`, `switchable` or `nil` when unknown |
+| `effort_levels` | Read-only array of active levels from least to most effort. It can be empty, or `nil` when thinking support and levels are unknown |
+| `default_effort` | Known default active level when thinking is enabled, or `nil` |
+| `budget_range` | Read-only inclusive bounds `budget_range.min` and `budget_range.max`, or `nil` when a native range is unavailable |
+| `context` | Reported deployment window in tokens, or `nil` |
+| `context_kind` | `shared` for input and generation together, `independent` for input alone, or `nil` when the window is unknown |
+| `max_output` | Deployment ceiling for one generation, or `nil` |
 
-`description` reads the filling model's catalog description from the Host, which can be empty. It is Host data, so a prompt cannot set it and its text differs from one Host to the next.
-
-`context` reads the filling model's catalog context window in tokens, always a positive integer of at least 1, such as `8192`. It is the model's own window, not the role's `min_context`, so it reports what the model offers.
-
-`provider` reads the provider id the model catalog records for the filling model, as a string. With a model whose catalog entry records the provider `xai`, `tostring(h.provider)` reads `xai`. With a model whose entry leaves the provider out, it reads `nil`.
-
-`thinking` reads the role's thinking switch as a boolean, or `nil` when the role declared no `thinking` (see [The thinking switch](#the-thinking-switch)).
-
-`temperature` and `max_tokens` read `nil` on every handle except one that `models.use` returned with that option set, such as `0.3` and `256` after `local h = models.use('default', { temperature = 0.3, max_tokens = 256 })`. A role has only `min_context` and `thinking`, so sampling settings come from the call that selects it.
+For example, `h.default_effort` can read `medium` while `h.effort` reads `nil`. Only a choice or a required on setting selects a level. You can inspect these fields before offering a choice to a user. For an ordinary model call, `models.get` checks the combination for you.
 
 ### A handle's frozen binding
 
@@ -972,9 +1074,7 @@ A model handle holds a frozen binding: the model and settings fixed when the han
 
 ### Read-only handle fields
 
-Model handle fields can only be read. Reading any name other than the nine fields raises a Lua error, so `pcall` around such a read returns `false`. That includes `infer` and `loop`: the nine fields are all a handle has.
-
-A model handle is Lua userdata, not a table, so `type(h)` returns `'userdata'`. Only the userdata that `models.use`, `models.get`, or `models.current` returns counts as a model handle. A plain table that copies a handle's fields is not one, and `models.infer` and `models.use` refuse it (see [Infer call-shape errors](#infer-call-shape-errors) and [Rejected calls](#rejected-calls)).
+Reading an unknown field or assigning to a handle field raises a Lua error. A handle has fields rather than methods: write `models.infer(h, prose)`. Copying the fields to a Lua table gives you data, not a handle. To change settings, [derive a handle](#deriving-a-handle).
 
 ## Getting handles with `models.get`
 
@@ -994,7 +1094,7 @@ return models.infer(models.get('strong'), 'ping')
 ```
 ````
 
-`models.get(name)` returns the model handle for one of the five roles, so you reach the model that fills a role by passing its role name. Here the handle runs one round on the `strong` role's model, and the reply is the run result. The call is nested without storing the handle, a common way to run one round on a role.
+`models.get(target, options?)` takes a role name or a handle. Here the call passes just a role name and uses the returned handle for one round. See [Deriving a handle](#deriving-a-handle) for the options.
 
 `Ask` never calls `models.use`, so the chain stays on `default`. The round still runs on `strong`, because a round given a handle runs on that handle's frozen binding rather than on the chain's current model.
 
@@ -1020,7 +1120,7 @@ return models.infer(strong, 'Name the weakest claim in this summary: ' .. summar
 
 `models.get` returns a role's handle without selecting it. The chain's current model stays as it was, so `models.infer(prose)` after it still goes to the current model, here `default`, and only the round given the `strong` handle uses the `strong` role.
 
-The handle describes the role's own settings, whatever the chain has selected, so both sampling options are unset on it even after a `models.use` call set them (see [The effective model](#the-effective-model)).
+`models.get('strong')` starts with the role's own settings, whatever the chain has selected. To keep the chain's settings and adjust one, pass `models.current()` as the target instead.
 
 `models.get` returns the same kind of model handle as `models.use` and `models.current`, a Lua userdata, so `type(models.get('fast'))` is `'userdata'`. You can store it and run several rounds on it, as in `local other = models.get('fast')` followed by `models.loop(other)`. Model roles are reachable through `models.get` from a walked section, from a section run through `call` (see [Calling a section](08-jump-and-call.md#calling-a-section)), and from fanout arms (see [What an arm sees](14-fanout.md#what-an-arm-sees)) alike.
 
@@ -1060,10 +1160,7 @@ A failing `models.get` call caught by `pcall` or `xpcall` yields an error value 
 
 A name outside the five roles fails `models.get` with an error value of kind `lua` whose message holds the rejection `models.get label "{label}" is not a model role: expected default, strong, small, fast or creative`, where `{label}` is the name passed. A name whose bytes are not valid UTF-8 fails with the rejection `models.get label must be a valid UTF-8 string`. The rejection reads the same wherever the call runs: on the main walk, inside a fanout arm, or in a run with no model. A role the Host gave no model fails with `the caller supplied no model for the {role} role`.
 
-The two functions check a name in the same order:
-
-1. `models.use` checks the type of its target, then whether a string names one of the five roles, then whether the Host gave that role a model, and only then its options.
-2. `models.get` looks for one of the five role names first, and reports any other name as not a role. It then checks whether the Host gave that role a model.
+Both functions check the target first. For a string they check the role name and its binding. For a handle they use its frozen binding. Then they check the argument count, read the options and validate the resulting selection.
 
 ## Running a round with `models.infer`
 
@@ -1093,7 +1190,7 @@ Each `models.infer` call is one infer round: a model round on a fresh conversati
 
 `models.infer(prompt)` runs on the chain's current model, which it looks up when the call runs, in the order [Which model a round uses](#which-model-a-round-uses) gives. In `bakery`, that is `default`, the model the chain starts on.
 
-`models.infer(model, prompt)` sends the prompt to the model handle's own model instead, using the frozen binding the handle got when you obtained it, so the request has that handle's role name and model. The chain's current model stays as it was:
+`models.infer(model, prompt)` sends the prompt using that handle's frozen model and settings. The chain's current model stays as it was:
 
 ````markdown
 ## Write
@@ -1143,7 +1240,7 @@ local ok, text = pcall(function() return models.infer('hi') end)
 
 An infer round only sends the prompt and returns the reply:
 
-- Each `models.infer` call sends a single round that leaves the tool list out of its request, even when the prompt declares tools, so the round never dispatches a tool, and a reply that comes back with tool calls anyway is refused (see [Errors from the model backend](#errors-from-the-model-backend)). When a Lua block needs a model round that can use tools, it runs a section with `call` instead (see [Calling a section](08-jump-and-call.md#calling-a-section)).
+- `models.infer` sends one round without local tools. A reply asking for a local tool fails (see [Errors from the model backend](#errors-from-the-model-backend)). To let the model use tools, offer them before the first [conversation loop](11-conversations.md#starting-a-conversation), append the request to `messages` and run `models.loop(h)` with your chosen handle. Use [a separate section](08-jump-and-call.md#calling-a-section) only when you need a separate conversation or tool set.
 - The reply comes back whole as the call's return value, and the run's live output leaves it out while the model is still writing.
 - The returned value holds only the reply text, and any reasoning text the model backend supplies stays out of it.
 - A round cut off at the generation cap, such as one limited by a `max_tokens` option, still returns the text the model produced up to that point.
@@ -1193,7 +1290,7 @@ Each infer form checks its arguments before any model request is made, and a bad
 
 So an extra argument after the prompt, such as an options table, gets the first message, and so does a table that copies a handle's fields standing where the handle goes, because a table is not a model handle. In the prompt message, `{type}` is the Lua type name of the value given, so a missing prompt gives `prompt must be a string, got nil`, an integer gives `got integer`, and a float gives `got number`.
 
-`models.infer` takes the prompt alone, or a model handle and the prompt, so sampling options for a round go on `models.use` (see [Sampling options on `models.use`](#sampling-options-on-modelsuse)). Any other argument raises `models.infer takes (prompt) or (model, prompt)` at the call site rather than being ignored.
+Set options on `models.get` or `models.use` before calling `models.infer`. An extra argument raises `models.infer takes (prompt) or (model, prompt)` at the call site.
 
 `models.loop` and `models.compact` take `()` or `(model)` and check their arguments the same way, counting a trailing `nil` (see [Starting a conversation](11-conversations.md#starting-a-conversation)).
 
@@ -1282,7 +1379,7 @@ Every figure comes from one of four sources outside the Engine: the backend's `u
 
 Each infer round counts as one model round on the run's round counter, the number its events report in `turn`. Inside a spawned task (see [Starting a task with `tasks.spawn`](15-tasks.md#starting-a-task-with-tasksspawn)), it counts on the task's own counter instead, so a task's `turn` numbers, and its `tasks.status` `turns`, count only its own rounds. The count of infer rounds is uncapped.
 
-An infer round's `thinking` event, `assistant_reply` event, and answer record name the model the round was actually sent to. That can be a substitute the Host picked in place of the model that fills the role. The Harness labels each completion with the model the request named, whatever name the backend's response gave, and the Engine reports the name the completion holds.
+An infer round's `thinking` event, `assistant_reply` event and answer record identify the model for that round. To see the selected effort or reasoning budget in Lua, read the [handle fields](#handle-fields). A `thinking` event reports returned reasoning, not the requested setting.
 
 ### Infer failures and cancellation
 

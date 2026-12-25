@@ -23,8 +23,8 @@ Frontmatter is YAML between two `---` delimiter lines at the very top of the fil
 | `args.properties.<name>.type` | `string`, `boolean`, `integer`, `number`, `array`, or `object`; every node needs one | yes | none | [Argument types](06-arguments.md#argument-types) |
 | `args.required` | list of the names of the arguments the caller must send, each once and declared under `properties`; a nested `object` node takes the keyword too, for its own fields | no | none | [Required arguments, defaults, and descriptions](06-arguments.md#required-arguments-defaults-and-descriptions) |
 | `models` | map of role name to role declaration, each name once and one of `default`, `strong`, `small`, `fast`, `creative` | no | none | [Declaring roles under `models:`](10-models.md#declaring-roles-under-models) |
-| `models.<role>.min_context` | whole number of tokens from 1 to 4294967295 | no | none | [Declaring roles under `models:`](10-models.md#declaring-roles-under-models) |
-| `models.<role>.thinking` | boolean: `true` requires a model that can think, `false` requires one that can run with thinking turned off | no | none | [Declaring roles under `models:`](10-models.md#declaring-roles-under-models) |
+| `models.<role>.min_context` | minimum reported deployment window, 1 to 4294967295 tokens; unknown fails | no | none | [Declaring roles under `models:`](10-models.md#declaring-roles-under-models) |
+| `models.<role>.thinking` | boolean requirement for every call on this role: `true` for on, `false` for off; unknown fails | no | none | [Declaring roles under `models:`](10-models.md#declaring-roles-under-models) |
 | `prompts` | list of the names of the prompts this prompt's Lua may run with `execute`, such as `[greet.md, review.md]`, each name once and none empty | no | none | [The `prompts` key](02-file-structure.md#the-prompts-key) |
 
 ## Lua globals and members
@@ -48,9 +48,9 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `err.finish_reason` | field | Empty round's finish reason, such as `stop` or `length`; `nil` if unreported | [Empty replies and finish reasons](11-conversations.md#empty-replies-and-finish-reasons) |
 | `err.kind` | field | Lowercase error kind string, one of sixteen, to branch on | [Error values](05-lua-environment.md#error-values) |
 | `err.message` | field | `{file}:{line}: {prose}` when the failure is located, else the prose alone; `tostring(err)` and `..` give the same text | [Error values](05-lua-environment.md#error-values) |
-| `err.name` | field | Tool name the call used, on `unbound_tool`, `model_only_tool`, and `out_of_scope_tool` only | [Tool errors](12-tools.md#tool-errors) |
+| `err.name` | field | `"effort"` with `reason = "unsupported_setting"` when other active levels exist but the requested literal is unavailable; tool name on `unbound_tool`, `model_only_tool` and `out_of_scope_tool` | [Model setting errors](16-limits-and-errors.md#model-setting-errors), [Tool errors](12-tools.md#tool-errors) |
 | `err.path` | field | Path or pattern as passed; `not_a_directory` may name the blocking file | [When a store call fails](09-the-store.md#when-a-store-call-fails) |
-| `err.reason` | field | Store tag such as `not_found`, or a `context_exhausted` reason such as `precheck` or `provider` | [When a store call fails](09-the-store.md#when-a-store-call-fails) |
+| `err.reason` | field | Model setting reason such as `unsupported_setting` for `kind = "lua"`, `code = "invalid_value"`; `precheck` or `provider` for context exhaustion; [store tag](09-the-store.md#when-a-store-call-fails) for store errors | [Model setting errors](16-limits-and-errors.md#model-setting-errors) |
 | `err.rule` | field | Broken rule's snake_case tag, such as `traversal` or `wildcard` | [Store paths](09-the-store.md#store-paths) |
 | `err.task` | field | Task id on `task_not_owned`, `task_consumed`, and `task_canceled` | [Canceling and listing tasks](15-tasks.md#canceling-and-listing-tasks) |
 | `err.tasks` | field | On `tasks_live`, leaked task ids in spawn order joined by `, ` | [Ownership, leaked tasks, and abandonment](15-tasks.md#ownership-leaked-tasks-and-abandonment) |
@@ -58,15 +58,26 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `execute` | function | Runs another prompt, one that the calling prompt lists under `prompts:`, from its first section and waits for it; optional `args`, a table of named fields or a string, is checked against that prompt's `args:` declaration, a string as `args.text` and, when left out, as the empty object; returns that prompt's final text, or `nil` when it ends with no text | [Executing another prompt](08-jump-and-call.md#executing-another-prompt) and [Arguments for an executed prompt](08-jump-and-call.md#arguments-for-an-executed-prompt) |
 | `getfenv` | removed | Reads nil; no function environments | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `getmetatable` | function | Reads a metatable, as in stock Lua on values other than `_G` | [The sandbox](05-lua-environment.md#the-sandbox) |
-| `handle.context` | field | Bound model's context window in tokens, a positive integer | [Model handles](10-models.md#model-handles) |
+| `handle.budget_range` | field | Read-only inclusive native token bounds `.min` and `.max`, or `nil` | [Handle fields](10-models.md#handle-fields) |
+| `handle.context` | field | Reported deployment window in tokens, or `nil` | [The output reserve](11-conversations.md#the-output-reserve) |
+| `handle.context_kind` | field | `shared` for input and generation, `independent` for input alone, or `nil` when the window is unknown | [The output reserve](11-conversations.md#the-output-reserve) |
+| `handle.default_effort` | field | Known default active level when thinking is enabled, or `nil` | [Handle fields](10-models.md#handle-fields) |
 | `handle.description` | field | Bound model's catalog description, which can be empty | [Model handles](10-models.md#model-handles) |
-| `handle.label` | field | Role name, the same string as `handle.name` | [Model handles](10-models.md#model-handles) |
-| `handle.max_tokens` | field | `max_tokens` option from `models.use`, or `nil` | [Model handles](10-models.md#model-handles) |
+| `handle.effort` | field | Resolved literal effort level, or `nil` when left to the provider | [Handle fields](10-models.md#handle-fields) |
+| `handle.effort_levels` | field | Read-only active levels in ascending order, possibly empty, or `nil` when unknown | [Handle fields](10-models.md#handle-fields) |
+| `handle.images` | field | Image input support, a boolean | [Handle fields](10-models.md#handle-fields) |
+| `handle.kind` | field | Workload kind, or `nil` | [The model catalog](10-models.md#the-model-catalog) |
+| `handle.label` | field | The same string as `handle.name` | [Model handles](10-models.md#model-handles) |
+| `handle.max_output` | field | Reported generation ceiling in tokens, or `nil` | [Handle fields](10-models.md#handle-fields) |
+| `handle.max_tokens` | field | Requested or inherited generation cap, or `nil` | [Handle fields](10-models.md#handle-fields) |
 | `handle.model_id` | field | Name part of the bound model's model id | [Model handles](10-models.md#model-handles) |
-| `handle.name` | field | Role name, as a string | [Model handles](10-models.md#model-handles) |
+| `handle.name` | field | Role name or `server/name` for a catalog handle | [Model handles](10-models.md#model-handles) |
 | `handle.provider` | field | Provider id the model catalog records, or `nil` | [Model handles](10-models.md#model-handles) |
-| `handle.temperature` | field | `temperature` option from `models.use`, or `nil` | [Model handles](10-models.md#model-handles) |
-| `handle.thinking` | field | `true` for `thinking: true`, `false` for `thinking: false`, `nil` when the role leaves `thinking` out | [Model handles](10-models.md#model-handles) |
+| `handle.temperature` | field | Requested or inherited temperature, or `nil` | [Handle fields](10-models.md#handle-fields) |
+| `handle.thinking` | field | Resolved switch: `true`, `false` or `nil` for provider choice | [Handle fields](10-models.md#handle-fields) |
+| `handle.thinking_budget` | field | Selected native reasoning allowance in tokens, or `nil` | [Handle fields](10-models.md#handle-fields) |
+| `handle.thinking_mode` | field | Deployment capability: `always`, `never`, `switchable` or `nil` | [Thinking modes](10-models.md#thinking-modes) |
+| `handle.voices` | field | Array of voice names | [Handle fields](10-models.md#handle-fields) |
 | `io` | not loaded | Never loaded; no file or stream I/O | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `ipairs` | function | Walks an array table in order | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `item` | global | Read-only member a fanout arm runs for, or a task's `item` seed, across every section of the task chain | [What an arm sees](14-fanout.md#what-an-arm-sees) |
@@ -131,17 +142,22 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `messages:tool` | method | Appends a `tool` record answering a `tool_call_id`, optional `meta`; returns the list | [Building a message list](11-conversations.md#building-a-message-list) |
 | `messages:user` | method | Appends a `user` record, optional `meta`; returns the list | [Building a message list](11-conversations.md#building-a-message-list) |
 | `messages[i]` | field | Read-only view of record `i`, or `nil` past the end | [Reading records](11-conversations.md#reading-records) |
-| `models` | global | Table that selects model roles by name and runs rounds | [Model roles instead of models](10-models.md#model-roles-instead-of-models) |
+| `models` | global | Choose a role or handle and run rounds | [Model roles instead of models](10-models.md#model-roles-instead-of-models) |
+| `models.available([kind])` | function | Catalog handles in Host order, optionally filtered by workload kind such as `chat` | [The model catalog](10-models.md#the-model-catalog) |
 | `models.compact` | function | Runs the built-in compactor once over `messages` outside any loop, optional leading model handle; returns `nil` | [Compacting on demand with `models.compact`](11-conversations.md#compacting-on-demand-with-modelscompact) |
 | `models.current` | function | Returns a handle for the chain's current model; called with empty parentheses | [Reading the current model with `models.current`](10-models.md#reading-the-current-model-with-modelscurrent) |
-| `models.get` | function | Returns a handle for a role name, leaving the chain's current model as it is | [Getting handles with `models.get`](10-models.md#getting-handles-with-modelsget) |
+| `models.get(target, options?)` | function | Derive an immutable handle from a role name or handle without changing the chain | [Getting handles with `models.get`](10-models.md#getting-handles-with-modelsget) |
 | `models.infer` | function | Runs one round on the chain's current model and returns the reply | [Running a round with `models.infer`](10-models.md#running-a-round-with-modelsinfer) |
 | `models.infer (model, prompt)` | form | Runs one round on the given model handle, leaving the chain's current model as it is, and returns the reply | [Running a round with `models.infer`](10-models.md#running-a-round-with-modelsinfer) |
-| `models.loop` | function | Runs the section entry's `messages` to completion, appending records; its first round fixes the section entry's tool list; returns `nil`, or the accepted scalar value of a `stop = true` adhoc tool | [Starting a conversation](11-conversations.md#starting-a-conversation) |
+| `models.loop` | function | Freezes the current model and settings for this call, runs `messages` and appends records. The first round fixes the entry's tool list. Returns `nil` or a stop tool's accepted scalar | [Starting a conversation](11-conversations.md#starting-a-conversation) |
 | `models.loop (model)` | form | Runs every round of the loop on the given model handle; returns `nil`, or the accepted scalar value of a `stop = true` adhoc tool | [Starting a conversation](11-conversations.md#starting-a-conversation) |
-| `models.use` | function | Takes a role name or a model handle as the chain's current model until the next `models.use`, and returns a handle for it | [Selecting a role with `models.use`](10-models.md#selecting-a-role-with-modelsuse) |
-| `models.use (max_tokens)` | option | Response token limit, a whole number from 1 to 4294967295 | [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse) |
-| `models.use (temperature)` | option | Sampling temperature, a finite number from 0.0 to 2.0 | [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse) |
+| `models.use(target, options?)` | function | Same as `models.get`, also selects the result for this chain after validation | [Selecting a role with `models.use`](10-models.md#selecting-a-role-with-modelsuse) |
+| `models.get`, `models.use` | options | A role starts fresh. A handle inherits omitted settings. Any reasoning choice replaces the inherited switch, level and budget together. `nil` means omitted | [Deriving a handle](10-models.md#deriving-a-handle) |
+| `effort` | model option | Exact active level, `lowest` or `highest`. `max` is literal. Normally requests thinking on | [Choosing effort for one review](10-models.md#choosing-effort-for-one-review) |
+| `max_tokens` | model option | Per-call generation cap, 1 to 4294967295 tokens within deployment limits, including reasoning where counted | [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse) |
+| `temperature` | model option | Finite number from 0.0 to 2.0 within deployment limits | [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse) |
+| `thinking` | model option | `true` for on, `false` for off, or `"default"` alone among reasoning choices to restore the role requirement or provider default | [Deriving a handle](10-models.md#deriving-a-handle) |
+| `thinking_budget` | model option | Positive whole number of native reasoning tokens within `budget_range`. Combine with effort only where independently supported | [Choosing a thinking budget](10-models.md#choosing-a-thinking-budget) |
 | `next` | function | Steps through keys in the same fixed order as `pairs`; refuses a table with a key of another type and a weak table, also one with a `__pairs` | [Deterministic table iteration](05-lua-environment.md#deterministic-table-iteration) |
 | `os` | not loaded | Never loaded; no `os.time`, `os.clock`, `os.getenv`, or `os.execute` | [The sandbox](05-lua-environment.md#the-sandbox) |
 | `package` | not loaded | Never loaded; no `package.path`, `package.loaded`, or search paths | [The sandbox](05-lua-environment.md#the-sandbox) |
@@ -197,7 +213,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `sys` | global | Read-only table of run facts | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.id` | field | Current section entry id, such as `0.0` in the first section the run enters | [Section entry ids](05-lua-environment.md#section-entry-ids) |
 | `sys.index` | field | An arm's 1-based position in collection order, or a task's `index` seed, across every section of the task chain | [What an arm sees](14-fanout.md#what-an-arm-sees) |
-| `sys.model` | field | Name part of the current model's model id, such as `fast` for `gateway/fast`, readable after the section entry's first tool call | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
+| `sys.model` | field | Current model's name after the entry's first tool call, updated by `models.use` | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.section_count` | field | Number of top-level sections in the prompt the section belongs to, counting a preamble that holds a `lua` fence | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.section_name` | field | Running section's name; the empty string in the preamble | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.taskid` | field | Nearest enclosing task's id, `'0'` on the main walk | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
@@ -315,10 +331,10 @@ Each row gives a limit, its default, and who can change it, and the Pack tools t
 | `lua_memory_bytes` | 64 MiB per section VM | Harness | [Lua memory and log quotas](16-limits-and-errors.md#lua-memory-and-log-quotas) |
 | `max_concurrency` | 8 tasks at once | Harness | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
 | `max_idle_tasks` | 8 tasks idle after `tasks.reply` across the run; one more reply closes the task idle longest that owns no live task, or else the one idle longest | Harness | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
-| `max_response_bytes` | 16 MiB per model reply, a request limit the gateway client applies | Harness | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
+| `max_response_bytes` | 16 MiB per model reply | inference client | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
 | `max_tool_iterations` | 24 model rounds per loop call unless the Harness sets another | frontmatter | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
-| output reserve | `max_tokens`, else one eighth of the window up to 8192 tokens, at most half the window | fixed | [The context precheck](11-conversations.md#the-context-precheck) |
-| `receive_timeout` | 120 seconds per wait for the next part of a model reply, a request limit the gateway client applies | Harness | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
+| output reserve | Shared window: full explicit or required cap, otherwise an estimate. Independent window: zero. Apply any input cap afterward | deployment and handle | [The output reserve](11-conversations.md#the-output-reserve) |
+| `receive_timeout` | 120 seconds per wait for the next part of a model reply | inference client | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
 | recursion depth cap | 8 nested levels, counting each `call`, `execute`, task, and fanout arm | fixed | [The recursion depth cap](08-jump-and-call.md#the-recursion-depth-cap) |
 | `tools.offer` array length | 100,000 entries per `tools.offer` or `tools.offer_dynamic` call | fixed | [Errors from `tools.offer`](12-tools.md#errors-from-toolsoffer) |
 

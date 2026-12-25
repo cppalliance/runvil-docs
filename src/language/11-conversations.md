@@ -1174,7 +1174,7 @@ Each round is one stateless, tool-capable model request over the whole message l
 
 A loop round is the same request a nested `infer` makes (see [Running a round with `models.infer`](10-models.md#running-a-round-with-modelsinfer)), only sent over your conversation together with the section entry's tool list. The first loop round in the section entry that builds its tools freezes the entry's Static Set and Dynamic Set from every offer made so far (see [Tool scope](12-tools.md#tool-scope)), and both stay fixed for the rest of the section entry. A section entered again with `jump`, a fanout arm, a task, a section run with `call`, and a section of a prompt run with `execute` are each a new entry, with their own offers and their own freeze. When those offers name a catalog tool, that round first asks each offered Pack to render its tools for the section entry and the round's model (see [The five kinds of Harness work](01-what-a-prompt-is.md#the-five-kinds-of-harness-work)), and the model sees what the Packs return, the tools as offered for a Pack that does not render (see [What a Pack's render can change](12-tools.md#what-a-packs-render-can-change)). The freeze happens before the round's list is checked and before the context precheck, so a first round the precheck refuses still fixes the sets. Every later round, a compacted round's retry and rounds on another model included, sends the same tool schemas, and once the sets are frozen, `tools.offer` and `tools.offer_dynamic` raise (see [Offering tools and Packs with `tools.offer`](12-tools.md#offering-tools-and-packs-with-toolsoffer)). `tools.adhoc` still defines a tool after the freeze (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)), but the Static Set never gains it. A round refused before the freeze leaves both sets open to offers: one over an empty list, one with no model to run on, and one whose freeze fails. [When an offer takes effect](12-tools.md#when-an-offer-takes-effect) covers the rule.
 
-The model's sampling options (see [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse)), such as `temperature` and `max_tokens`, apply to every round of the loop. Each round is sent with the options of the model it runs on, the conversation so far, and the Static Set. The options a `models.use` call set belong to the chain's current model, so they reach every round of a `models.loop` call that runs on the current model, and a call with a handle sends its rounds with the handle's own options.
+`models.loop` fixes the model and its [settings](10-models.md#deriving-a-handle) when the call starts. The selected effort or budget, temperature and output cap apply to each round, including tool follow-ups. `max_tokens` limits one generation, not the total for the loop. The Engine checks that the deployment can use the rendered tools with these settings before sending the request.
 
 Before every round, the loop checks the whole list again against the [cross-record rules](#checking-and-composing-before-each-request), such as a unique id for every tool call, a pending call for every tool record to answer, and a result for every assistant tool call. It then builds the request from the records the list holds at that moment, so a list you edit between calls is checked each time. The per-record checks that a builder method such as `messages:user` runs when it adds a record do not run again.
 
@@ -1232,7 +1232,7 @@ When every reply is plain text with no tool calls, the list fits the model's con
 
 ### Which model a loop round runs on
 
-`models.loop()`, called with no model handle, runs each round on the chain's current model. A run's first top-level section starts on the model the Host gave the `default` role (see [Where a chain starts](10-models.md#where-a-chain-starts)). `models.use` changes the model from there (see [The current model](10-models.md#the-current-model) and [Selecting a role with `models.use`](10-models.md#selecting-a-role-with-modelsuse)). The current model belongs to the chain, so a `models.use` call lasts across sections until the next one. The loop reads the current model again each time it sends a round, the retry after a compaction included. The list survives a model change, so one conversation can move between models:
+`models.loop()` takes a snapshot of the [current model](10-models.md#the-current-model) at entry. If a tool handler calls `models.use`, later calls on the chain see that switch. The active loop keeps its original handle through the tool results, any summary and the retry after compaction. A new `models.loop()` reads the chain's selection again. The list survives a model change, so one conversation can move between compatible models:
 
 ````markdown
 ---
@@ -1283,14 +1283,15 @@ var.draft = messages[#messages].content
 
 ```lua
 messages:user('Point out the weakest sentence in this paragraph: ' .. var.draft)
-models.loop(models.get('strong'))
+local review = models.get('strong', { effort = 'highest' })
+models.loop(review)
 return messages[#messages].content
 ```
 ````
 
-`Draft` runs on the chain's current model, the model the Host gave the `default` role, and keeps the draft in `var` (see [Keeping state in `var`](05-lua-environment.md#keeping-state-in-var)). `Review` starts with its own empty list and passes the handle that `models.get('strong')` returns to `models.loop`, so every round of that call runs on the model that fills `strong`, and the run result is the review. On a Host whose role map gives `strong` its own model, the draft and the review come from different models. With a one-model map both come from the same model.
+`Draft` runs on `default` and keeps its text in [`var`](05-lua-environment.md#keeping-state-in-var). `Review` starts with a fresh list and asks `strong` for its highest active effort. That role needs a deployment with named levels. Even if both roles use the same model, only the review requests that level. See [Choosing effort for one review](10-models.md#choosing-effort-for-one-review).
 
-`models.loop(model)` takes a model handle (see [Model handles](10-models.md#model-handles)) as its argument. It uses the same `messages` list that `models.loop()` uses. Every round of the call, at any point in the section entry and including the summary `infer` round and the retry after a compaction, runs on the handle's own frozen binding instead of the chain's current model. The call leaves the chain's current model as it was, so a `models.loop()` or `models.infer(prose)` after it still runs on the model the chain was on before it. Passing an explicit `nil`, as in `models.loop(nil)`, runs on the chain's current model just as `models.loop()` does.
+`models.loop(model)` uses the same `messages` list as `models.loop()`. Passing a [handle](10-models.md#model-handles) selects it for this loop alone, including any summary and retry after compaction. The loop itself leaves the chain's selection alone. A handler can still call `models.use` to select a model for later calls. `models.loop(nil)` starts on the chain's current model just as `models.loop()` does.
 
 You can keep using the list after a loop returns, appending another user record and running the loop again, even on a different model, and each `models.loop` call appends its own terminal record. Put this block in the `Review` section of `second-opinion`:
 
@@ -1776,9 +1777,9 @@ return messages[#messages].content
 
 The run result is the model's reply. The records right after an assistant record with `tool_calls` are that record's results: one `tool` record per call, each with a `tool_call_id` matching its call, and each answering its call exactly once. The results may come in any order, so `call_2` is answered before `call_1` here, but they follow the assistant record in one unbroken run. After an assistant record with `tool_calls`, a tool record for every call comes before any record of another message role and before the list ends.
 
-A complete tool exchange, meaning an assistant record with `tool_calls` followed by one tool record per call, reaches the model verbatim. One assistant record can hold several tool calls, and all of them replay to the model in that one message, with their ids unchanged and their arguments intact. The model receives them as its own earlier function calls, with each call's `id` and `name` and its structured `arguments` sent as JSON text, so the first call's arguments arrive as a JSON string that decodes back to `{ "path": "notes.txt", "limit": 3 }`.
+A complete tool exchange pairs the assistant's calls with their results. Runvil preserves the original model output, including any reasoning blocks and signatures needed to continue. A Lua view exposes the visible reply and client calls. Rebuilding the exchange from that text or a JSON copy loses the private replay data. Keep the original records when continuing a tool exchange. If a new route cannot replay them, start a fresh conversation with the visible information you need.
 
-When the loop records the model's own tool calls during a tool round (see [Tool rounds and the round cap](#tool-rounds-and-the-round-cap)), it writes them in the same `id`, `name`, and `arguments` shape you write. An assistant record with `tool_calls` that the loop appended and one that you appended reach the model the same way.
+The model's own client calls expose the same `id`, `name` and `arguments` fields you write (see [Tool rounds and the round cap](#tool-rounds-and-the-round-cap)). If a provider reuses an earlier id, the loop gives the new call and its result a unique local id and keeps the original for replay.
 
 Each tool record answers exactly one still-pending call from the assistant record just before its run of results, and answers it only once. Tool call ids are unique across the whole list, not only within one assistant record, so a list that repeats an id anywhere is refused as a duplicate.
 
@@ -1986,7 +1987,7 @@ return err.kind .. ': ' .. tostring(err.reason)
 ```
 ````
 
-When the chain's current model, the model the Host gave the `default` role, has a 4096-token context window, the run result is:
+Suppose `default` has a shared 4096-token window, provider-managed generation and an unknown `max_output`. The run result is:
 
 ````text
 context_exhausted: precheck
@@ -1996,36 +1997,33 @@ The 100,000-character message estimates to 25,004 tokens, and with the 512 token
 
 ### When the precheck runs
 
-The context precheck is Runvil's own check, before each request leaves, that the conversation plus the room kept for the reply fits the context window of the model in use. A request that fits is sent. A request the precheck refuses stops there, before it reaches the provider and before a model round runs for it.
+The context precheck compares the projected conversation with the deployment's usable input allowance. A request over the allowance stops before it reaches the provider. With no known input limit, the provider decides whether the request fits.
 
 The precheck runs on every `models.loop` call and before every round. A list that grows past the window between calls is refused before the next request leaves, and the precheck also guards the first request of a list, refusing it before any round runs when the list is already too large.
 
-The precheck uses the context window and `max_tokens` of the model the round goes to. When the round comes from `models.loop(h)`, that is the handle's own (see [Model handles](10-models.md#model-handles)). Otherwise it is the chain's current model, which the Host fills from its role map (see [How the Host fills and checks roles](10-models.md#how-the-host-fills-and-checks-roles)).
+The precheck and compactor use the same limits from the [handle](10-models.md#handle-fields) the loop started with. `models.infer` sends a separate prompt without this conversation precheck.
 
 ### The output reserve
 
-The output reserve is the room each round keeps free for the reply, sized from the model's context window and the `max_tokens` setting of the model in use:
+`context_kind` tells you what the reported `context` counts:
 
-- When the model in use sets `max_tokens` (see [Sampling options on `models.use`](10-models.md#sampling-options-on-modelsuse)), the reserve equals that value.
-- When `max_tokens` is unset, the reserve is one eighth of the context window, rounded down and capped at 8192 tokens.
-- Either way, the reserve is capped at half the context window.
+- `shared`: subtract the effective generation cap once. Reserve an explicit `max_tokens` or a required transport cap in full, even above half the window. The reasoning budget does not get subtracted a second time.
+- `independent`: the window already measures input alone. Generation uses its own limit.
 
-| Context window | `max_tokens` | Output reserve |
-|---|---|---|
-| 4096 | unset | 512 |
-| 65,536 | unset | 8192 |
-| 1,000,000 | unset | 8192 |
-| 4096 | 1000 | 1000 |
-| 4096 | 100,000 | 2048 |
-| 100 | 51 | 50 |
+In either case, a separate input cap can further lower the allowance. `max_output` is the generation ceiling. `models.get` and `models.use` reject a cap above that ceiling or at least as large as a known shared window. They do this before a conversation starts.
 
-So a model with a 4096-token window and an unset `max_tokens` keeps a 512-token reserve, and a request must leave that room in the window. With a `max_tokens` of 1000 on the same window, the reserve is 1000 tokens, so a 12,000-character request, which estimates to 3004 tokens, is sent, while a 12,400-character request, at 3104 tokens, is refused. With `max_tokens` unset, the smaller default reserve admits the longer request too.
+| Window | Kind | Generation cap | Input before a separate cap |
+| --- | --- | --- | --- |
+| 4096 | shared | 1000 | 3096 |
+| 4096 | shared | 3000 | 1096 |
+| 32768 | shared | 4096 | 28672 |
+| 32768 | independent | 4096 | 32768 |
 
-Setting `max_tokens` at or above the context window is accepted, and a request can still pass the precheck, because the reserve stops at half the window. An empty or small request still gets through: with a `max_tokens` of 100,000 on a 4096-token window, the reserve is 2048 tokens and a 400-character request is sent. The capped reserve still counts, though, so a request larger than half the window is still refused: an 8,400-character request, at 2104 tokens, is refused on that window. Any request that is too large for the model and still passes the precheck meets the provider's own limit, which refuses it.
+When the provider chooses the output cap, the shared reserve is an estimate. With a known `max_output`, start with a quarter of the window, keep that figure between 8192 and 20000 tokens, then take the smaller of that figure and `max_output`. Otherwise use one eighth of the window up to 8192 tokens. Both estimates round down and stop at half the window. The estimate reserves space for planning; it does not set a limit on the request.
 
 ### The admission rule
 
-Before each round is sent, the precheck adds the request's token count to the output reserve. It refuses the round with reason `"precheck"` only when that total exceeds the model's context window, so an oversized request never leaves, and a total exactly equal to the window passes. A 103-token request with a `max_tokens` of 20 passes a 123-token window and is refused by a 122-token window.
+An exact fit passes the hard check. A 103-token request with `max_tokens = 20` fits a shared 123-token window but exceeds a shared 122-token window. Above 85 percent of the allowance, the Engine can compact early if it can shorten the list directly or summarize at least 512 estimated tokens of history. A short history with nothing to compact can still use the full allowance.
 
 ### How the estimate counts tokens
 
@@ -2043,9 +2041,9 @@ The estimate counts:
 
 - a record's plain string content,
 - the `text` of each text part in a multipart content array,
-- the whole serialized form of each tool call a record holds, not only its arguments.
+- tool calls and results, reasoning text and private data needed for replay.
 
-Tool-call arguments on an assistant record therefore count even when the record's visible text is empty. For a multimodal message only the text parts count, and content of any form other than text or a parts array counts as zero. The estimate leaves out image parts, tool schemas, and the system template, so an image-heavy conversation can pass the precheck and still overflow at the provider, where the `provider` overflow reason covers it (see [Overflow reasons](#overflow-reasons)).
+Tool-call arguments count even when the assistant's visible text is empty. Image and document token costs, tool schemas and provider templates can make the provider's count differ from the estimate. A request that passed the precheck can still overflow at the provider (see [Overflow reasons](#overflow-reasons)).
 
 ### The provider anchor
 
@@ -2053,17 +2051,13 @@ The provider anchor is the token count the precheck remembers from the provider'
 
 Take a list whose first request holds the five-character user message `xxxxx`, answered with `ok` on a model with a 4096-token window, where the provider reports 3400 prompt tokens and 100 completion tokens. The anchor is 3500. When you add a 400-character user message and call `models.loop` again, the precheck counts 3500 plus 104 tokens for the new record, or 3604, and the 512-token reserve takes the total to 4116, so the request is refused. The plain estimate of the same request is about 113 tokens, which would pass.
 
-The remembered total is the prompt tokens plus the completion tokens, less any reasoning tokens the provider reported, because the list never sends reasoning back to the model, and the total never drops below zero. A model's reasoning therefore does not count against the next request. A round reported as 3000 prompt tokens and 1200 completion tokens, 800 of them reasoning, anchors at 3400. When the provider leaves the reasoning breakdown out, the whole completion counts, so the same totals anchor at 4200.
+Prompt usage includes cached input. A cache hit can save money but still occupies context. A reply with reasoning blocks to replay counts the full completion. Otherwise the Engine subtracts reported reasoning tokens from the completion, down to zero. For 3000 prompt tokens and 1200 completion tokens, 800 of them reasoning, the anchor is 4200 with replayed reasoning or 3400 without it. When the provider omits the breakdown the whole completion counts.
 
 Because the provider's counts include weight the estimate ignores, such as the system template and the tool schemas, the anchored count can differ from the estimate in either direction. It can refuse a request the plain estimate would admit, as in the example above. It can also admit a request the plain estimate would refuse, when the provider counted fewer tokens than the estimate, so a long conversation can pass a precheck the estimate alone would refuse. Once a round has reported usage, a conversation can pass or fail the precheck a round earlier or later than the estimate alone would decide.
 
 ### When the anchor applies
 
-The anchor applies only when the new request extends the exact list that the measured round sent. The precheck uses the remembered total only when all three of these hold:
-
-1. The request has more records than the measured round sent.
-2. It starts with exactly the records that round sent.
-3. The next record after them is an assistant record.
+The anchor applies only to the same model and the exact prefix the measured round produced: the messages it sent followed by the entire original reply, including private replay data. Another assistant record with the same visible text may have different reasoning or signatures.
 
 The count is then the remembered total plus the estimate for the records after the reply. The total already covers the reply, so the reply is counted once. Any other list is counted by the full estimate:
 
@@ -2096,7 +2090,7 @@ An overflow reason is the string that says which gate refused a request as too l
 
 You see the reason as the `reason` field of a `context_exhausted` error, testable as `err.reason == 'precheck'` or `err.reason == 'provider'` (see [Compaction and context exhaustion](#compaction-and-context-exhaustion)).
 
-Every refusal by the precheck has the reason `precheck`. A round overflows with reason `precheck` when the conversation as it would be sent, plus the output reserve, exceeds the model's context window. The check refuses it before any request is sent, and `models.loop` runs the built-in compactor. When there are no older turns before the last two user turns to discard or summarize, `models.loop` raises `context_exhausted` with `reason` equal to `precheck`, as in `long-notes`.
+An input count over the allowance or an early compaction at the near-limit threshold takes the `precheck` path. When the list cannot shrink enough, `models.loop` raises `context_exhausted` with `reason` equal to `precheck`, as in `long-notes`.
 
 A round overflows with reason `provider` when the provider rejects the request as too large for the model's context window, an overflow found on the provider's side rather than by Runvil's estimate. A request the precheck lets through can still overflow at the provider, so the provider's own overflow reply is the backstop. On a provider overflow, the loop runs the built-in compactor after that one request.
 
@@ -2186,9 +2180,9 @@ When the summary round replies `short summary` and the retried round replies `do
 
 When a round overflows, `models.loop` runs the Engine's built-in compactor:
 
-1. The precheck (or the provider) refuses the round because the conversation exceeds the model's context window.
-2. The loop snapshots the list's records and partitions `messages` into the leading `system` block, the compaction window before the last two `user` turns, and the last two `user` turns (with any assistant and tool records that belong to them).
-3. Inside the compaction window, the Engine drops any record or tool-call batch marked `meta = { compact = "discard" }`, keeps any record or tool-call batch marked `meta = { compact = "pin" }` in order, and summarizes the remaining records through an `infer` round into one `user` record prefixed with `Summary of the earlier conversation: ` and marked `meta = { summary = true }`.
+1. The precheck or the provider signals overflow. The precheck can also trigger compaction [near the limit](#the-admission-rule).
+2. The loop snapshots the list, preserves the leading `system` block and treats tool calls and results as units. It first tries dropping discardable records and shortening oversized older tool payloads. It keeps signed exchanges intact.
+3. When shortening alone is insufficient, the Engine keeps recent turns and pinned records and summarizes older history through `infer`. A long sequence of tool calls can be split between complete batches. The summary is one `user` record prefixed with `Summary of the earlier conversation: ` and marked `meta = { summary = true }`.
 4. The loop checks that the compacted list's token estimate is smaller than the snapshot's, then retries the round once without counting the retry against `max_tool_iterations`.
 5. The retried round fits, the model replies, and the loop appends the reply as the terminal record.
 
@@ -2196,7 +2190,7 @@ When a round overflows, `models.loop` runs the Engine's built-in compactor:
 
 ### How the summarization prompt is built
 
-To summarize the records in the compaction window, the Engine walks backward from the newest summarizable record to the oldest within a 48,000-byte budget. Each record's content is encoded as compact JSON and truncated at a UTF-8 character boundary to at most 1,500 bytes, formatted as `{role}: {json_content}`, and joined in chronological order after `Summarize this conversation:\n`. The Engine sends that prompt in an `infer` round on the loop's model (the handle passed to `models.loop(model)`, or the chain's current model), so the summary round leaves the tool list out of its request.
+The Engine sizes the summary prompt from the usable input allowance. With at most 32768 tokens of usable input it asks for a concise handover and scales the prompt to fit. Larger allowances use a structured handover with a 48000-byte prompt budget. The summary runs on the loop's frozen handle as an `infer` round without tools.
 
 ### Steering compaction with `meta.compact`
 
@@ -2219,11 +2213,12 @@ Setting `meta.compact` to any value other than `"pin"`, `"discard"`, or `json.nu
 `models.compact()` and `models.compact(model)` run the built-in compactor once over `messages` outside any loop:
 
 ````lua
-models.compact()
-models.compact(models.get('fast'))
+local review = models.get('strong', { max_tokens = 4096 })
+models.compact(review)
+models.loop(review)
 ````
 
-`models.compact()` runs any summary `infer` round on the chain's current model, and `models.compact(model)` runs it on the given model handle. Both return `nil`. When nothing before the last two user turns can be discarded or summarized, `models.compact` leaves `messages` unchanged and returns `nil`.
+`models.compact()` uses the chain's current model. `models.compact(review)` uses `review` for the input allowance and any summary round. Here the following loop uses that same allowance. Both forms of `models.compact` return `nil` and leave the list unchanged when the compactor finds nothing to shorten.
 
 `models.compact` checks its arguments in a fixed order and raises the first failure as a `lua`-kind error before any compaction runs:
 
@@ -2233,7 +2228,7 @@ models.compact(models.get('fast'))
 
 ### When a compaction fails
 
-After an overflow, compaction fails if nothing in the compaction window can be discarded or summarized (for example when there are fewer than three user turns and no discardable records, or when every record before the last two user turns is marked `compact = "pin"`), if the compacted list's token estimate is not smaller than the snapshot's, or if the retried round overflows again. In every case the Engine restores the snapshot from before the compaction (keeping any inbox messages that arrived during the retry) and raises `context_exhausted`. If the summary `infer` round itself fails with a model error or a stop, the Engine restores the snapshot and raises that failure.
+After an overflow, compaction fails if the Engine cannot shorten the history, the new estimate is at least as large as the original or the retry overflows again. The Engine restores the snapshot from before compaction, keeps any inbox messages that arrived during the retry and raises `context_exhausted`. If the summary `infer` round itself fails with a model error or a stop, the Engine restores the snapshot and raises that failure.
 
 ### Reading a `context_exhausted` error
 
@@ -2254,4 +2249,4 @@ context exhausted: the provider rejected the request as exceeding the model's co
 
 The two overflow reasons render different run messages, so a run that fails this way tells a `precheck` exhaustion from a `provider` exhaustion by its text, while caught Lua reads `err.reason`.
 
-Context exhaustion is not limited to `models.loop`: when `models.infer` fails because the context window is exhausted, the caught error also has kind `context_exhausted` and a `reason` field, such as `provider` (see [Running a round with `models.infer`](10-models.md#running-a-round-with-modelsinfer)).
+[`models.infer`](10-models.md#running-a-round-with-modelsinfer) sends one prompt and leaves this list alone. A provider refusal for an oversized prompt reaches it as `kind = "model_failure"` with `code = "context_overflow"`. Shorten that prompt or choose a deployment with more room.

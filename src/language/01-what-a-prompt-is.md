@@ -594,6 +594,12 @@ Every prompt shipped in the repository's `prompts` directory, including the prom
 
 Each of these four opens with a preamble of commentary, a paragraph before its first heading that describes the prompt.
 
+For a prompt that chooses how much reasoning to ask for, start with one of these examples:
+
+- `review-effort.md` asks for the [highest active effort](10-models.md#choosing-effort-for-one-review) on one review and keeps the chain's model unchanged.
+- `budgeted-draft.md` requests a [native thinking budget](10-models.md#choosing-a-thinking-budget) for a draft, then resets reasoning for the edit.
+- `review-portable.md` [moves a review to another deployment](10-models.md#moving-a-review-to-another-deployment), accepting `high` if `xhigh` is unavailable.
+
 Runvil also ships `research-person.md`, which researches a person. Its `## Research` section calls `tools.offer({"web/search", "web/fetch"})` (see [Offering tools and Packs with `tools.offer`](12-tools.md#offering-tools-and-packs-with-toolsoffer)), and the prompt runs end to end to a factual summary. [What the web Pack gives a prompt](13-web-fetch-and-search.md#what-the-web-pack-gives-a-prompt) teaches `web/search` and `web/fetch`.
 
 The research prompt takes the person to research as its one argument, a required string named `text`. Its prose puts `{{ args.text }}` after the line `Your input is a request about a person:`, so a run given the arguments `{"text":"Ada Lovelace"}` places that name into the prose right after that line.
