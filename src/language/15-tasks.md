@@ -414,7 +414,7 @@ Task `a` starts with the `var` values as they stood when it was spawned, so it r
 
 ### The model a task starts on
 
-`tasks.spawn` leaves the model out of its arguments and its options. A task starts on a copy of its spawner's current model, taken when `tasks.spawn` runs and not when the scheduler admits the task (see [Children and fanout arms](10-models.md#children-and-fanout-arms)). A task that is still queued keeps that model through a later `models.use` in its spawner:
+`tasks.spawn` copies its spawner's current handle, including the reasoning settings, temperature and output cap. This happens when `tasks.spawn` runs, even if the task must wait for a slot (see [Children and fanout arms](10-models.md#children-and-fanout-arms)). A queued task keeps that selection through a later `models.use` in its spawner:
 
 ````markdown
 ---
@@ -447,7 +447,14 @@ strong|strong|fast
 
 Both tasks are spawned while `Main` is on `strong`, and both stay queued until `Main` parks on `tasks.join`, which comes after the switch to `fast`. Each task still reads `strong`, because its model was copied at the spawn, and `Main` reads `fast` afterward. The `label` field is the role name, so the result holds on any Host that supplies a model. A `models.use` inside a task stays in that task, so the spawner and each sibling keep their own model. To run a task on another model, switch the spawner with `models.use` before the spawn, or have the task call `models.use` itself.
 
-A task that is not spawned from the main walk follows the same rule. A task spawned inside a `call` chain copies that chain's current model, and the tasks a task spawns copy the model of the task that spawns them. A [fanout](14-fanout.md#running-arms-on-a-model) arm is a task, so it starts the same way, and `tasks.fanout(model, worker, collection)` is the way to give every arm a model of its own.
+A task spawned inside a `call` chain copies that chain's current selection. A task can also ask for a different effort on one request while keeping the inherited output cap. On a deployment with active levels, use this in the worker:
+
+````lua
+local review = models.get(models.current(), { effort = 'highest' })
+return models.infer(review, 'Review this claim: ' .. item)
+````
+
+Here `item` is the claim string passed at spawn. `models.get` leaves the task's selection alone. `tasks.spawn` takes the model from its spawner, while [`tasks.fanout(model, worker, collection)`](14-fanout.md#running-arms-on-a-model) also accepts a configured handle for all arms.
 
 ### The freeform pattern
 

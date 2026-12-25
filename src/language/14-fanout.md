@@ -640,11 +640,11 @@ A fanout arm reads its caller's [`args`](06-arguments.md#reading-arguments-from-
 
 An arm inherits its caller's context whole, so the run's models and tools work in it as in any section. A worker section can run `tools.call('web/fetch', { url = item })` over a collection of URLs, or `return models.infer(prose)`, and reach the tool or the model. A fanout arm gets the same section Lua environment setup as a walked section, including the [sandbox](05-lua-environment.md#the-sandbox), and only its seeded `item` and `sys.index` differ.
 
-An arm starts on a copy of its caller's current model, taken when `tasks.fanout` spawns the arm (see [Children and fanout arms](10-models.md#children-and-fanout-arms)). A prompt that never calls `models.use` runs every arm on the `default` role's model, so in the `replies` prompt an arm's `return models.infer(prose)` reaches the model with no `models:` block and no setup in the preamble. A `models.use('strong')` in the preamble, or in the calling section before the fanout, puts every arm on `strong`. An arm's own `models.use` changes only that arm, and the caller's model is the same after the fanout as before it. To give the arms a model of their own, pass a handle as the first argument, as [Running arms on a model](#running-arms-on-a-model) shows.
+By default an arm copies the caller's current model and settings at spawn (see [Children and fanout arms](10-models.md#children-and-fanout-arms)). In `replies` that is the `default` role. A `models.use('strong')` in the preamble or before the fanout puts the arms on `strong`. An arm's own `models.use` changes only that arm. To give the arms a model of their own, pass a handle first, as [Running arms on a model](#running-arms-on-a-model) shows.
 
 Worker section Lua can also run one round on a different model through a [model handle](10-models.md#model-handles) with `models.infer(handle, prompt)`, which leaves the arm's own model as it is. Each arm runs in its own section VM with its own empty [`messages`](11-conversations.md#messages-is-the-section-entrys-conversation) list, which it fills and drives with [`models.loop`](11-conversations.md#starting-a-conversation), so the arms' conversations stay separate and each arm opens its own first round.
 
-A fanout arm can call the run's bound tools with [`tools.call`](12-tools.md#calling-tools-from-lua-and-counting-calls), such as `tools.call('web/search', { query = item })` in a prompt that declares `uses: [web]`. Inside an arm, [`sys.model`](05-lua-environment.md#run-facts-in-sys) reads the name part of the id of the arm's current model, without the server namespace, as the model stood at the arm's first `tools.call`, and the name stays fixed for the rest of the arm, as in any section, so a worker section that runs `tools.call('web/search', { query = item })` and then `return sys.model .. ':' .. item` gives a text such as `claude-sonnet-4-6:a` when that model's id is `gateway/claude-sonnet-4-6`.
+A fanout arm can call the run's bound tools with [`tools.call`](12-tools.md#calling-tools-from-lua-and-counting-calls), such as `tools.call('web/search', { query = item })` in a prompt that declares `uses: [web]`. After the first tool call, [`sys.model`](05-lua-environment.md#run-facts-in-sys) names the arm's current model. A later `models.use` updates it. Read `models.current()` for the settings even before a tool call.
 
 Inside an arm, and in a chain the arm starts with `call`, `sys.section_count` is the top-level section count of the prompt the worker section belongs to, so a child worker section does not add to it. With `Parent` as the only top-level section and the worker section under it, the arm and a `Sub` it calls both read `sys.section_count == 1`.
 
@@ -688,7 +688,27 @@ fast,fast|strong
 
 ### The first argument
 
-With three arguments, the first must be a model handle, whether it came from `models.get`, `models.current`, or `models.use`. Anything else raises an error value of kind `lua` with the message `tasks.fanout: the first argument must be a model handle, got {type}`, where `{type}` is the Lua type name of what you passed. So `tasks.fanout('fast', 'Arm', {'a'})` fails with `got string`, and a number or a `nil` first argument fails with `got number` or `got nil`. A role name is not a handle, so write `models.get('fast')`.
+With three arguments the first must be a handle. `tasks.fanout('fast', 'Arm', {'a'})` raises `tasks.fanout: the first argument must be a model handle, got string`. Use `models.get('fast')` for a role, or pass a catalog handle from `models.available`.
+
+To review several claims on a deployment with named effort levels, configure the handle once before spawning:
+
+````markdown
+## Parent
+
+```lua
+local review = models.get('strong', { effort = 'highest', max_tokens = 4096 })
+local claims = {'Startup is faster.', 'The patch saves memory.'}
+return table.concat(tasks.fanout(review, 'Review', claims), '\n')
+```
+
+### Review
+
+```lua
+return models.infer('Give one way to test this claim: ' .. item)
+```
+````
+
+Every arm starts with the resolved level and the 4096-token cap. Each model request gets its own cap. A [rejected setting](16-limits-and-errors.md#model-setting-errors) fails at `models.get` before the first arm starts.
 
 Any argument count other than two or three raises `tasks.fanout takes (worker, collection) or (model, worker, collection)`. A trailing `nil` counts as an argument, so `tasks.fanout('Worker', {'a'}, nil)` has three arguments and fails the first-argument check with `got string`, not the count error.
 

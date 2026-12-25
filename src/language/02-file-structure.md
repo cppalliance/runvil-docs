@@ -500,9 +500,11 @@ The contract keys are `uses`, `args`, and `models` (see [Putting the parts toget
 
 - `uses` lists the Packs the prompt requires, and each one listed is required.
 - `args` declares the prompt's arguments. The arguments of a run are one JSON object, and the value of `args` is a declaration of that object's shape, written in a subset of JSON Schema (see [Declaring arguments in frontmatter](06-arguments.md#declaring-arguments-in-frontmatter)).
-- `models` attaches requirements to the five built-in model roles (see [Model roles instead of models](10-models.md#model-roles-instead-of-models)): a minimum context and a thinking switch for each role it names.
+- `models` attaches requirements to the five built-in [model roles](10-models.md#model-roles-instead-of-models). Each role accepts `min_context` for a minimum reported window and `thinking` for a required boolean switch.
 
 Checking these declarations against the caller's environment and the run's arguments happens on the run's first step, not at parse time. For example, a `small` role that sets `thinking: false` is reported as an unmet requirement when the model filling that role always thinks, and arguments that do not match the `args:` declaration end the run there, before any section runs (see [Argument errors](06-arguments.md#argument-errors)).
+
+Put per-call choices in Lua. For example, `models.get("strong", { effort = "highest", max_tokens = 4096 })` returns a handle for one review. `effort`, `thinking_budget`, `max_tokens` and `temperature` are [handle options](10-models.md#deriving-a-handle). The Lua reset `thinking = "default"` still honors a role's frontmatter requirement.
 
 All three contract keys can sit together in one frontmatter block alongside `name`, `description`, and `runvil: 0`, and each reads back as declared:
 

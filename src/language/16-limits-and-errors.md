@@ -26,7 +26,7 @@ The run result is:
 finished
 ````
 
-Even this small run observes a full set of run limits. The run limits are the bounds every run works within: how many model rounds one loop call may take, how many tasks run at once, how many tasks wait idle after a reply, and how much memory and logging each section's Lua may use. A model round is one request to a model and its reply. One set of run limits holds across the whole run, and those limits are the built-in defaults unless the [Harness](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host) that runs the prompt sets its own values for that run. How large a model reply may be and how long a wait for a model reply may last are not run limits but request limits, which the gateway client applies to each model request.
+Even this small run observes a full set of run limits. The run limits are the bounds every run works within: how many model rounds one loop call may take, how many tasks run at once, how many tasks wait idle after a reply, and how much memory and logging each section's Lua may use. A model round is one request to a model and its reply. One set of run limits holds across the whole run, and those limits are the built-in defaults unless the [Harness](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host) that runs the prompt sets its own values for that run. The inference client limits the size of each reply in bytes and how long to wait for more data.
 
 ### The run limits in brief
 
@@ -38,7 +38,7 @@ Each run limit has its own default and its own owner, and [Run limits and their 
 - The memory ceiling, the most Lua heap each [section VM](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals) may use.
 - The log event quota, the most `log` calls each section VM records, together with the log byte quota that follows from it.
 
-The same section gives the defaults of the two request limits the gateway client applies to each model request:
+The same section gives the defaults of the two request limits the direct and Gateway clients apply to each request:
 
 - The response cap, the largest model reply the client accepts.
 - The receive timeout, the longest wait for the next part of a model reply.
@@ -123,7 +123,7 @@ One prompt can run another with [`execute`](08-jump-and-call.md#executing-anothe
 
 Every count and size limit of a run is at least 1, so the round cap, the concurrency limit, the idle cap, the memory ceiling, and the log event quota can never be zero.
 
-The gateway client also applies two request limits to each model request, each with a default:
+The direct and Gateway clients also apply two request limits to each model request:
 
 | Limit | Default | Applies to | Who changes it |
 |---|---|---|---|
@@ -148,7 +148,7 @@ The concurrency limit caps how many tasks run at once across the whole run, 8 by
 
 The idle cap bounds how many tasks the whole run holds idle after a `tasks.reply`, 8 by default. Each idle task keeps its Lua VM, so the cap bounds the memory idle tasks hold. The Harness sets it as `max_idle_tasks`, and a prompt's frontmatter cannot change it. One more reply past the cap closes another idle task, the one idle longest that owns no live task, or the one idle longest when each owns one. The closed task ends as if it had returned its latest reply, and its own live tasks are abandoned with reason `owner_returned` (see [The idle cap](15-tasks.md#the-idle-cap)).
 
-The response cap and the receive timeout are request limits, not run limits: the gateway client applies them to each model request. Each model reply may be at most 16 MiB by default, and each wait for the next piece of a model reply times out after 120 seconds by default. No frontmatter key changes either. [Model request limits and failures](#model-request-limits-and-failures) shows how both bound a model round.
+The client accepts at most 16 MiB per reply by default and waits up to 120 seconds for the next piece. Those [request limits](#model-request-limits-and-failures) are separate from `max_tokens`, which caps generation per call, and `thinking_budget`, which requests a native reasoning allowance. A loop can make several calls, each with the same settings. `max_tool_iterations` counts rounds.
 
 The memory ceiling and the log event quota bound each section entry's Lua, and [Lua memory and log quotas](#lua-memory-and-log-quotas) covers them.
 
@@ -975,7 +975,7 @@ A store call gives eight of the store codes: `not_found`, `not_a_directory`, `is
 
 A run fails with `requirements_unmet` when the environment falls short of what the prompt needs: a required Pack is missing or unavailable, the model that fills a role fails a [requirement the prompt declared](10-models.md#what-the-run-checks) for it, a `min_context` or a `thinking` setting, the Host gave a role map that holds models but has no `default` entry, or a tool in the run's catalog or a Pack in its roster has a Pack id the Engine reserves, `adhoc` or `dynamic`. Before the run starts, the Harness also ends a run with `requirements_unmet` when the Host's selected model is missing from its list of models. These start checks are the whole of `requirements_unmet`: a check that a section's own Lua makes, and fails with `error` or `assert`, ends the run with `lua_runtime`, as any uncaught Lua error does (see [Lua codes](#lua-codes)).
 
-The message of a refused run starts with `the environment cannot satisfy this prompt:` and adds one line for each gap. Pack lines come first, then the model lines in role order (`default`, `strong`, `small`, `fast`, `creative`), and for one role the context line comes before the thinking line. When a gap is one the prompt caused, the message ends with ` (at {file}:{line})` after its last line, naming the `uses:` line when a declared Pack is missing or unavailable, and otherwise the `models:` line of a declared role requirement that falls short. A model requirement that the filling model fails reads like one of these, and the thinking line names the required setting, `thinking: true` or `thinking: false`, and the model's thinking capability, `Never` or `Always`:
+The message of a refused run starts with `the environment cannot satisfy this prompt:` and adds one line for each gap. Pack lines come first, then the model lines in role order (`default`, `strong`, `small`, `fast`, `creative`), and for one role the context line comes before the thinking line. When a gap is one the prompt caused, the message ends with ` (at {file}:{line})` after its last line, naming the `uses:` line when a declared Pack is missing or unavailable, and otherwise the `models:` line of a declared role requirement that falls short. An unknown window or thinking capability reads `none`. If enabling thinking needs a setting the deployment cannot supply, the notice gives the reason. Here are examples for known limits and modes:
 
 ````text
 - role 'strong': requires a context of at least 200000 tokens; the model filling it provides 32000
@@ -1104,9 +1104,41 @@ Every Engine failure that reaches Lua has exactly one of sixteen error kinds in 
 
 Error kinds and codes are separate vocabularies. An error kind is the broad class Lua sees in an error value's `kind`, and a code is the exact failure, which Lua sees in its `code` and which the run's error has when the failure ends the run. One error kind covers several codes, as `internal` does for a failed tool freeze, `tool_schema_invalid` or `tool_sets_invalid`, and for an Engine fault, `internal`, and as `lua` does for the refusals of an `execute` (see [Task and section path errors](#task-and-section-path-errors)).
 
+### Model setting errors
+
+Frontmatter sets requirements before Lua runs. A malformed role declaration fails the parse. A bound model that fails `min_context` or `thinking` gives `requirements_unmet` at startup. Lua can handle a preference that depends on the available model by passing options to [`models.get` or `models.use`](10-models.md#deriving-a-handle).
+
+Both functions validate the selection before making a model request or changing the chain. For a rejected setting, `pcall` returns `false` and an error table with `kind = "lua"`, `code = "invalid_value"` and a `reason`:
+
+| `reason` | What happened | What can change |
+| --- | --- | --- |
+| `unsupported_setting` | The deployment lacks the requested control or exact level | Choose an acceptable advertised alternative |
+| `unknown_capability` | Runvil cannot verify thinking support or a required default | Use ordinary defaults if acceptable, or supply verified deployment information |
+| `conflicting_settings` | The combination fails, for example a budget with thinking off | Change the combination, including inherited temperature or output cap if necessary |
+| `requirement_conflict` | A choice contradicts the role or a frozen deployment changed | Honor the role, or start a fresh selection on a compatible deployment |
+| `invalid_value` | An option name, type, value or limit is invalid | Correct it, checking `max_output`, the shared window and `budget_range` |
+
+`unsupported_setting` alone can mean the deployment cannot think, offers an empty list of levels or rejects another control such as temperature or tools. Only `unsupported_setting` with `name = "effort"` means the deployment offers active levels but lacks the literal level you requested. Here the only preference inside `pcall` is `xhigh`. This review accepts `high` instead, but propagates every other failure:
+
+````lua
+local base = models.get('strong', { max_tokens = 4096 })
+local ok, review = pcall(models.get, base, { effort = 'xhigh' })
+if not ok then
+  local err = review
+  if type(err) == 'table' and err.reason == 'unsupported_setting' and err.name == 'effort' then
+    review = models.get(base, { effort = 'high' })
+  else
+    error(err)
+  end
+end
+return models.infer(review, prose)
+````
+
+Only the final line asks a model. Catching the preference separately keeps a transport failure or an oversized prompt out of the fallback. See [Moving a review to another deployment](10-models.md#moving-a-review-to-another-deployment) for the complete prompt. A loop also checks tool support when it knows which tools the request will offer.
+
 ### The `model_failure` and `model_required` error kinds
 
-The `model_failure` error kind marks a model call that failed outside the prompt: a transport, backend, or decode failure, or a disabled gateway. An empty reply is the one model call failure with a kind of its own, `empty_model_reply`. The `model_required` error kind marks the [missing-model error](10-models.md#infer-errors-and-the-missing-model-error), a `models.infer` or `models.loop` round that finds the Host gave no model. [`models.use`, `models.get`, and `models.current`](10-models.md#when-the-role-map-is-empty) raise an ordinary error of kind `lua` instead when the Host gave no model for the role.
+The `model_failure` error kind marks a transport, backend or decode failure. An empty reply has its own kind, `empty_model_reply`. The `model_required` error kind marks the [missing-model error](10-models.md#infer-errors-and-the-missing-model-error), a `models.infer` or `models.loop` round that finds the Host gave no model. [`models.use`, `models.get`, and `models.current`](10-models.md#when-the-role-map-is-empty) raise an ordinary error of kind `lua` instead when the Host gave no model for the role.
 
 Both values hold only the fields every error value has. Left uncaught, a `model_failure` value ends the run with its own model code, such as `overloaded` or `timeout`, and a `model_required` value ends it with `model_required`.
 
@@ -1116,7 +1148,7 @@ The `internal` error kind marks a failure that falls outside the other kinds. A 
 
 An `internal` error value holds only the fields every error value has. Left uncaught, it ends the run with `tool_schema_invalid` or `tool_sets_invalid` for a failed tool freeze (see [Tool codes](#tool-codes)), or `internal` for an Engine fault.
 
-When an Engine function fails and `pcall` catches it, the error kind is `lua` and the code `lua_runtime` for an authoring or argument problem, such as a runtime error, a syntax error, a memory error, a bad argument, or a value that cannot be converted or serialized. The arguments that an `execute` passes are an exception: when the executed prompt's declaration refuses them, the kind is `lua` and the code is `args_invalid`. The kind and the code are both `internal` when the Lua runtime's own machinery fails.
+Many authoring and argument errors give `kind = "lua"` and `code = "lua_runtime"`. A rejected model setting gives `invalid_value` and arguments refused by an executed prompt give `args_invalid`. The kind and the code are both `internal` when the Lua runtime's own machinery fails.
 
 ### Uncaught failures keep their code
 
@@ -1128,13 +1160,13 @@ A caught error value raised again with `error(err)` before the block makes anoth
 
 That is what `summary` relies on. A section can turn a caught `model_failure`, a model call the Harness cannot complete, into its result, and raise every other kind again with `error(reply)` before any other suspending call, so the run ends exactly as it would have without the `pcall`.
 
-A model call's transport, backend, or decode failure, or a disabled gateway, raises a `model_failure` error value, and an empty model reply raises `empty_model_reply` instead. The missing-model error raises `model_required`, a script's `tools.call` of a model-only tool raises `model_only_tool`, and a failure that falls outside the other kinds, such as a failed tool freeze or an Engine fault, raises an `internal` error value. This holds inside a `tasks.fanout` arm too, where an arm's `models.infer` with no model access configured surfaces the disabled-gateway failure as `model_failure`.
+A transport, backend or decode failure raises `model_failure`, and an empty model reply raises `empty_model_reply`. The missing-model error raises `model_required`, a script's `tools.call` of a model-only tool raises `model_only_tool`, and a failure that falls outside the other kinds, such as a failed tool freeze or an Engine fault, raises `internal`. The same rules apply inside a `tasks.fanout` arm.
 
 Left uncaught, a [`models.loop`](11-conversations.md#loop-arguments-and-errors) failure ends the run like this:
 
 | Error kind from `models.loop` | Code when uncaught |
 |---|---|
-| `lua` | a Lua code, such as `lua_runtime` |
+| `lua` | `lua_runtime` for a bad loop call, `invalid_value` for incompatible model settings |
 | `empty_model_reply` | `empty_reply` |
 | `context_exhausted` | `context_exhausted` |
 | `tool_loop_exhausted`, `out_of_scope_tool` | the code with the same tag as the kind |
@@ -1298,7 +1330,7 @@ the model backend refused the request on content policy grounds (status 400)
 the request is larger than the model's context window (status {status})
 ````
 
-A `models.infer` call that overflows the context window raises a `context_exhausted` error, while a `models.loop` round compacts the conversation instead (see [Compaction and context exhaustion](11-conversations.md#compaction-and-context-exhaustion)).
+A provider overflow in `models.infer` gives `kind = "model_failure"` and `code = "context_overflow"`. A `models.loop` round tries [compaction](11-conversations.md#compaction-and-context-exhaustion) and raises `context_exhausted` when the conversation still cannot fit. Its `reason` is `precheck` or `provider`, depending on where the overflow was detected.
 
 When model access is turned off or not configured, every model round fails as `Unavailable` before any request goes to the network, and the failure is not retryable. A backend status 401 or 403 also fails the round as `Unavailable`, and it is not retryable. Their messages are:
 
@@ -1555,19 +1587,19 @@ A stop leaves every inbox alone, the main chain's and each task's. A [`tasks.rec
 
 ## Gateway environment variables
 
-After this section you can set the gateway environment variables a Host uses to reach models, and read the setup error a bad value gives.
+These variables apply when the Host chooses the Gateway environment lookup. For a direct provider or a local server the Host can configure its own endpoint and model instead. See [Rust Inference](../reference/inference.md).
 
 ````text
 RUNVIL_GATEWAY_URL=http://127.0.0.1:8081/v1
 ````
 
-With only this variable set, the Host builds its model connection with no API key, because `127.0.0.1` is a loopback host, and each model call goes to `http://127.0.0.1:8081/v1/chat/completions`.
+With only this variable set, the Host can connect to a keyless Gateway because `127.0.0.1` is a loopback host.
 
 The gateway environment variables are the two settings the Host can build the Harness's model connection from. A prompt never reads them, and a missing or invalid value is a setup error the Host sees before any run starts, out of reach of every prompt.
 
 ### The gateway URL
 
-`RUNVIL_GATEWAY_URL` is always required. It holds the gateway API root, the base URL every model call is sent under, such as `http://127.0.0.1:8081/v1`. The value must be an absolute `http` or `https` URL with a host and no embedded credentials, query, or fragment. A trailing slash is dropped, so `http://host:8080/v1/` becomes `http://host:8080/v1`, and each model call goes to `{url}/chat/completions`.
+The Gateway environment lookup requires `RUNVIL_GATEWAY_URL`. It holds the Gateway API root, such as `http://127.0.0.1:8081/v1`. The value must be an absolute `http` or `https` URL with a host and no embedded credentials, query, or fragment. A trailing slash is dropped, so `http://host:8080/v1/` becomes `http://host:8080/v1`.
 
 ### The gateway API key
 

@@ -2067,11 +2067,13 @@ reader saw note=nil topic=tea | kept by handoff | nil
 | --- | --- | --- |
 | `var` at its start | a copy of the caller's `var` | empty |
 | `args` with no second argument | the caller's `args` | the empty object, with the prompt's declared defaults |
-| The model at its start | the caller's current model | the `default` role |
+| The model at its start | a copy of the caller's current handle, including reasoning, temperature and output cap | the executed prompt's own `default` binding and requirements |
 | The store | the caller's store | an empty store of its own |
 | Section paths | the caller's prompt | its own prompt |
 
 The executed prompt's writes to `var` end with it, and the caller's `var`, `args`, and current model are the same after the `execute` as before it. A [`models.use`](10-models.md#children-and-fanout-arms) inside the executed prompt never reaches the caller. The executed prompt's store is empty when it starts and is gone when it ends (see [The store of an executed prompt](09-the-store.md#the-store-of-an-executed-prompt)). So an executed prompt has the one way in and the one way out that a run has: its arguments and its final text.
+
+For example, after `models.use('strong', { effort = 'highest' })`, a section reached by `call` sees the resolved level in `models.current().effort`. A prompt started with `execute` makes its own choice. To change just one call in a child, pass a [derived handle](10-models.md#deriving-a-handle) to `models.infer` or `models.loop`.
 
 Each prompt also keeps its own frontmatter. The executed prompt's `uses:` decides which Packs are required in its sections and whose preludes install there (see [Packs and preludes in an executed prompt](12-tools.md#packs-and-preludes-in-an-executed-prompt)), a role's thinking switch there is the one its own `models:` declares, and its own `max_tool_iterations` caps its tool loops.
 
