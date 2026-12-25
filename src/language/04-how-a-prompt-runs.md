@@ -1,5 +1,7 @@
 # How a prompt runs
 
+Agent can resolve the prompts declared in frontmatter from a [workspace](18-workspaces.md). Use exact filenames. Each caller declares its own direct links, and one run uses the same snapshot for all of them.
+
 Every run moves through the same stages in the same order: the parse, prepare, the start checks, and the section walk, and it ends with its result: its final text, or the error that ended it. This chapter follows that order, one stage at a time. Knowing the order tells you which mistakes stop a run before any of your Lua runs, which sections run and when, and what text the run hands back when it finishes.
 
 ## How a run proceeds

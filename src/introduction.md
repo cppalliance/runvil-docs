@@ -1,5 +1,7 @@
 # Introduction
 
+To run a collection of Markdown prompts in Agent, follow [Workspaces](language/18-workspaces.md). The example works with the CLI and shows how an MCP client can discover prompt names and run a prompt in the right collection.
+
 Runvil starts from one premise: human intent is the source code, and everything downstream of it - plans, prompts, reports - is a build artifact. Source is versioned; artifacts are regenerated. Regeneration costs a run, not a reconstruction.
 
 This ordering follows from scarcity. Human judgment is the scarce resource; model output is abundant. So models advise and compare, and humans decide. Every design decision in the product traces back to that ordering.

@@ -1,5 +1,7 @@
 # Quick reference
 
+[Workspace walkthrough](18-workspaces.md) uses `runvil_open` with a directory, `runvil_get_workspace` with the returned ID, `runvil_check` and `runvil_run` with that ID and an indexed prompt, then `runvil_close`.
+
 This page lists every name a prompt author can write, grouped by kind, with a link to the section that teaches each one. Rows are alphabetical, except the top-level frontmatter keys, which follow the order the file structure chapter teaches them, and the run error code families, which follow code order.
 
 ## Frontmatter keys

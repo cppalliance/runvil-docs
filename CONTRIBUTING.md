@@ -4,7 +4,7 @@ The guide has three documentation sets, one per audience: `src/gateway/`, `src/w
 
 ## Ownership
 
-- Each book's `SUMMARY.md` and overview `index.md` belong to the assembler, which writes them only into the staged books under `target/site-books/`. Do not add them to `src/`; build the books with `cargo xtask site --books-only`.
+- The website builds navigation and overview pages from chapter filenames and headings. From the sibling `runvil` checkout, run `python guide/build.py` and open `target/site/index.html`. Keep generated pages out of `src/`.
 - Chapters and `src/introduction.md` are hand-edited. Fixes land directly in the file.
 
 ## Freshness

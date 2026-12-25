@@ -1,5 +1,7 @@
 # Models
 
+The entry prompt and every child called with `execute` share the same role bindings. For each role, the largest `min_context` anywhere in the reachable prompt graph applies before the first section runs. A [workspace](18-workspaces.md) can set role defaults. An explicit role on the request takes priority.
+
 A prompt asks for a role and the Host chooses the model that fills it. `models.infer(prose)` starts with the Host's `default` model. For a [one-off review](#choosing-effort-for-one-review), pass a handle from `models.get` to the call. To change the model for the rest of the chain, use `models.use`. Both accept the same options.
 
 The Host's inference broker connects directly to Anthropic, Gemini, OpenAI Chat Completions or another compatible server, including a local one. A prompt can run on any deployment that meets its requirements. The Host's [catalog](#the-model-catalog) describes those capabilities. For the short reference, run `runvil doc engine/models`.

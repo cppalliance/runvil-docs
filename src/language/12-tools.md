@@ -1,5 +1,7 @@
 # Tools
 
+In Runvil Agent the `mcp` Pack exposes each permitted remote tool separately. Declare `uses: [mcp]`, then use `tools.offer_dynamic("mcp")` to make the catalog searchable. Before the first loop, `mcp:offer("issues", "get_issue")` promotes one tool to the Static Set and `mcp:offer("notes")` promotes a whole server. A promoted tool leaves the Dynamic Set. See [Workspaces](18-workspaces.md) for server selection. Embedders using the earlier MCP client may expose the two listing and dispatch tools instead.
+
 Tools come from the Packs a Host has, which a prompt can declare under its `uses:` key, and each tool is one operation, such as fetching a web page, that the Harness performs for the run. Your Lua calls a tool directly with `tools.call`, and offering a tool puts it in front of the model during `models.loop` (see [Starting a conversation](11-conversations.md#starting-a-conversation)), so the model can ask for it in a model round. This chapter covers how Packs and tools are declared and named, which tools each section offers, the Lua objects that stand for tools and Packs, and how tool calls run and fail.
 
 ## Tools, Packs, and the `uses:` key
