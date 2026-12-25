@@ -2,7 +2,7 @@
 
 A prompt asks for a role and the Host chooses the model that fills it. `models.infer(prose)` starts with the Host's `default` model. For a [one-off review](#choosing-effort-for-one-review), pass a handle from `models.get` to the call. To change the model for the rest of the chain, use `models.use`. Both accept the same options.
 
-The Host can connect directly to a provider or local server, or use a Gateway. The same prompt works with either setup when the deployment supports what the prompt asks for. The Host's [catalog](#the-model-catalog) describes those capabilities. For the short reference, run `runvil doc engine/models`.
+The Host's inference broker connects directly to Anthropic, Gemini, OpenAI Chat Completions or another compatible server, including a local one. A prompt can run on any deployment that meets its requirements. The Host's [catalog](#the-model-catalog) describes those capabilities. For the short reference, run `runvil doc engine/models`.
 
 ## Choosing effort for one review
 
@@ -396,11 +396,13 @@ The models that fill a prompt's roles come from the Host, not from the prompt fi
 
 The [handle fields](#handle-fields) describe the deployment the Host made available for this run. A direct endpoint such as a local Unsloth server can have different limits from another endpoint serving the same model. Ordinary inference can use provider defaults even when the catalog leaves reasoning support unknown. Requesting a specific thinking mode on that deployment fails.
 
-For a recorded run the Harness restores the saved catalog and roles. When inspecting a journal, distinguish the requested setting, such as `highest`, from the effective level, such as `high`. Replay compares both, so replacing `highest` with `high` can change the recorded request even if the same level wins. If a live continuation conflicts with the saved deployment, restore that deployment or start a fresh run. `models.get` in the resumed prompt still reads the saved catalog. See [Rust Inference](../reference/inference.md) for direct setup and the request API.
+For a recorded prefix the Harness restores the saved catalog and roles. Replay uses recorded replies offline. A live continuation needs the recorded deployment when it reaches a new request. If that deployment is unavailable, the Host can select another one at record zero or start a fresh run. A launch label is for display. The broker or an explicit Host selection determines the binding, even on the first call.
+
+When inspecting a journal, distinguish the requested setting, such as `highest`, from the effective level, such as `high`. Replay compares both, so replacing `highest` with `high` can change the recorded request even if the same level wins. See [Rust Inference](../reference/inference.md) for direct setup and the request API.
 
 ### Model ids
 
-A model id is a model's stable name, made of a server namespace and a model name, and a model handle's `model_id` field comes from it. In this guide a model id is written `server/name`: the server namespace plus the model name the caller sees, such as `gateway/fast` or `gateway/deep`.
+A model id pairs a server namespace with a model name, written `server/name`. In `anthropic/claude-sonnet-4-6`, `anthropic` selects the endpoint and `claude-sonnet-4-6` names the model there. The Host [configures the endpoint](16-limits-and-errors.md#direct-endpoint-configuration), including its API root and credentials.
 
 Each part of a model id can be any non-empty text without control characters, so a model name may contain `/`, `.`, `:`, and non-ASCII letters, as in `qwen/qwen3-8b`. Names that mix non-ASCII letters, hyphens, and digits, such as `café-模型`, `valid-alias`, and `claude-sonnet-4-6`, are all valid.
 
@@ -409,11 +411,11 @@ Two rules apply to each part, and a part that breaks one is refused with a reaso
 - Each part holds at least one character, and an empty part gives the reason `must not be empty`.
 - Each part is free of control characters, judged per Unicode character rather than per byte. Newline, NUL, U+001E, U+007F, and U+0085 are each refused with the reason `must not contain a control character`, while `café-模型` is accepted.
 
-A model served by the gateway has the server namespace `gateway`. Its name is the name the gateway lists it under, which is the `name` key of its entry in the gateway configuration and the `id` field in the OpenAI-compatible `/models` list.
+The direct broker splits a selector at its first `/`. For example, `local/qwen/qwen3-8b` and `remote/qwen/qwen3-8b` select different endpoints even though both handles read `qwen/qwen3-8b` for `model_id`. The catalog handle's `name` distinguishes them. Pass that handle to `models.use` to select the exact deployment.
 
 ### The role map
 
-The Host fills the roles by passing one map from role to model when it starts the run. Three rules govern the map:
+The Harness builds the Engine's role map from the Host's selections. An explicit `default` wins, followed by the selected model, then the first catalog entry. That last choice lets a Host configure just a role such as `strong` when its broker lists that model. Three rules govern the completed map the Engine receives:
 
 - A role with no entry of its own uses the `default` entry. A map with only a `default` entry fills all five roles with that model, and a map that also has a `strong` entry gives only `strong` its own model.
 - An empty map means the Host has no model. Every role stays empty and the run skips the requirement checks (see [When the role map is empty](#when-the-role-map-is-empty)).
@@ -430,9 +432,7 @@ The gap is the caller's, not the prompt's, so the message ends without a locatio
 
 Every role gets a binding of its own, named for the role, even when the `default` entry fills it. A handle from `models.get('strong')` reads `strong` for `name` whether `strong` has an entry of its own or falls back to `default`, and its `model_id` is the name part of whichever model fills it.
 
-The Harness accepts separate Host choices for each role. An explicit `default` wins, followed by the Host's selected model, then the first catalog entry when the Host leaves the choice open. A one-model map gives every role the same `model_id` but each keeps its own requirements.
-
-A role is served by the model that fills it, so a request made on the role goes to that model. A model request names the model by the name part of its id only. A request on a role filled by `gateway/m` sends `"model": "m"`, not the role name and not `gateway/m`, and a model filling a role as `gateway/fast` is requested as `fast`. The role's model handle reads back the same name part as `model_id`.
+The broker routes each request by the full model id. For example, if `strong` selects `local/qwen/qwen3-8b`, the OpenAI-compatible client sends `"model": "qwen/qwen3-8b"` to the `local` endpoint. The role handle reads `strong` for `name` and `qwen/qwen3-8b` for `model_id`.
 
 The run fills its roles once, when it is built, and keeps that fill for its whole life. The requirements are checked against that fill later, at the run's first step, after the version check and the argument check. To serve a role with another model, or to clear a shortfall such as a window that is too small, the Host passes a different map when it starts the next run.
 
@@ -1011,7 +1011,7 @@ return h.name .. '|' .. h.model_id .. '|' .. tostring(h.thinking)
 ```
 ````
 
-On a Host whose map gives `strong` the model `gateway/claude-sonnet-4-6`, and that model can think, the run result is:
+On a Host whose map gives `strong` the model `anthropic/claude-sonnet-4-6`, and that model can think, the run result is:
 
 ````text
 strong|claude-sonnet-4-6|true
@@ -1070,7 +1070,7 @@ return models.infer(models.get('strong'), 'ping')
 
 The chain starts on `default`, so a round in `Check` that names no model would run on `default`. The round on the `strong` handle still sends its request to the model that fills `strong`.
 
-A model handle holds a frozen binding: the model and settings fixed when the handle was made. Its fields report the values fixed then and read the same every time during the run. Its requests go to the model it was made for, so a handle for a `strong` role filled by `gateway/claude-sonnet-4-6` sends its requests to that model, naming it `claude-sonnet-4-6`. A handle keeps its model through every later change to the chain's current model, and repeated rounds on one handle use the same model, as when two `models.loop(other)` calls both send their requests to the model `other` was made for.
+A model handle holds a frozen binding: the endpoint, model and settings fixed when the handle was made. A handle for `strong` bound to `anthropic/claude-sonnet-4-6` keeps that deployment through every later change to the chain's current model. Two `models.loop(other)` calls both use the deployment and settings bound to `other`.
 
 ### Read-only handle fields
 

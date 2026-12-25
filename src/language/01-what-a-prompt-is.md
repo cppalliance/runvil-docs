@@ -425,7 +425,7 @@ When a Host starts a run of this prompt, the Harness hands the file's text to th
 
 - The Engine parses the prompt and carries out its run.
 - The Harness runs the prompt and does the run's outside work. It prepares each run and then drives it: it steps the Engine's run, does each piece of outside work the run asks for, and resumes the run with the answer.
-- The Host is the application that starts each run. Workshop is one Host.
+- The Host is the application that starts each run. It supplies the model bindings and the Packs the prompt can use.
 
 ### Run policy and canceling
 

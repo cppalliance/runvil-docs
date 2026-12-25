@@ -321,7 +321,7 @@ Every prompt declares a `description:` string that summarizes what the prompt do
 
 By convention, the description fits on one line. The parser also accepts a several-line `description: |` block value (see [Multi-line values](#multi-line-values)), so one line is only a convention.
 
-The Workshop's Run window shows the description as a read-only `description` row under the prompt's `name` row whenever the description is not empty.
+The Host can display `description` alongside `name` to help the operator choose a prompt.
 
 ### What a file needs to parse and to run
 

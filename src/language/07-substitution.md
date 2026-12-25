@@ -379,7 +379,7 @@ id {{ sys.id }} at {{ sys.when }}
 
 The run decides which `sys` fields exist. A placeholder that names a field that does not exist, such as `{{ sys.bogus }}`, fails like any missing key, with substitution kind `MissingKey` and a message that repeats the placeholder after `missing`, here `missing {{ sys.bogus }}`.
 
-Once the section entry has made its first tool call (see [Calling tools from Lua and counting calls](12-tools.md#calling-tools-from-lua-and-counting-calls)), `{{ sys.model }}` inserts the name part of the model id of the entry's model, without the server namespace, such as `fast` for a model whose id is `gateway/fast` (see [The bound model in `sys.model`](05-lua-environment.md#the-bound-model-in-sysmodel)). The run adds the `model` field to `sys` at that call, when the entry has a model, so before the call a Lua block that reads `sys.model` fails with `unknown sys field 'model'`, and the placeholder fails like any missing `sys` field.
+Once the section entry has made its first tool call (see [Calling tools from Lua and counting calls](12-tools.md#calling-tools-from-lua-and-counting-calls)), `{{ sys.model }}` inserts the name part of the entry's model id, such as `qwen/qwen3-8b` for `local/qwen/qwen3-8b` (see [The bound model in `sys.model`](05-lua-environment.md#the-bound-model-in-sysmodel)). The run adds the `model` field to `sys` at that call, when the entry has a model, so before the call a Lua block that reads `sys.model` fails with `unknown sys field 'model'`, and the placeholder fails like any missing `sys` field.
 
 ### The moment `var` and `sys` are read
 

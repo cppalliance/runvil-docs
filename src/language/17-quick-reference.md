@@ -70,7 +70,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `handle.label` | field | The same string as `handle.name` | [Model handles](10-models.md#model-handles) |
 | `handle.max_output` | field | Reported generation ceiling in tokens, or `nil` | [Handle fields](10-models.md#handle-fields) |
 | `handle.max_tokens` | field | Requested or inherited generation cap, or `nil` | [Handle fields](10-models.md#handle-fields) |
-| `handle.model_id` | field | Name part of the bound model's model id | [Model handles](10-models.md#model-handles) |
+| `handle.model_id` | field | Name part of `server/name`, including any further slashes; two endpoints can serve the same name | [Model ids](10-models.md#model-ids) |
 | `handle.name` | field | Role name or `server/name` for a catalog handle | [Model handles](10-models.md#model-handles) |
 | `handle.provider` | field | Provider id the model catalog records, or `nil` | [Model handles](10-models.md#model-handles) |
 | `handle.temperature` | field | Requested or inherited temperature, or `nil` | [Handle fields](10-models.md#handle-fields) |
@@ -94,7 +94,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `kind = "empty_model_reply"` | error kind | No text or tool calls, except an empty `stop` after tool calls | [Empty replies and finish reasons](11-conversations.md#empty-replies-and-finish-reasons) |
 | `kind = "internal"` | error kind | A failure that falls outside the other kinds, such as a failed tool freeze or an Engine fault | [Error kinds in Lua and the run error they become](16-limits-and-errors.md#error-kinds-in-lua-and-the-run-error-they-become) |
 | `kind = "lua"` | error kind | An authoring or runtime failure, such as a compile or argument error | [Error values](05-lua-environment.md#error-values) |
-| `kind = "model_failure"` | error kind | A model call's transport, backend, or decode failure, or a disabled gateway | [Error kinds in Lua and the run error they become](16-limits-and-errors.md#error-kinds-in-lua-and-the-run-error-they-become) |
+| `kind = "model_failure"` | error kind | A model call's transport, backend or decode failure, including rejected credentials | [Error kinds in Lua and the run error they become](16-limits-and-errors.md#error-kinds-in-lua-and-the-run-error-they-become) |
 | `kind = "model_only_tool"` | error kind | A script `tools.call` names a catalog tool marked `model_only_call`; has `name` | [Model-only tools](12-tools.md#model-only-tools) |
 | `kind = "model_required"` | error kind | A `models.infer` or `models.loop` round when the Host gave no model, the missing-model error | [Error kinds in Lua and the run error they become](16-limits-and-errors.md#error-kinds-in-lua-and-the-run-error-they-become) |
 | `kind = "out_of_scope_tool"` | error kind | Model calls a tool outside the scope, raised at `models.loop` | [Tool errors](12-tools.md#tool-errors) |
@@ -213,7 +213,7 @@ Every global, function, field, and error kind a Lua block can use, plus the stan
 | `sys` | global | Read-only table of run facts | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.id` | field | Current section entry id, such as `0.0` in the first section the run enters | [Section entry ids](05-lua-environment.md#section-entry-ids) |
 | `sys.index` | field | An arm's 1-based position in collection order, or a task's `index` seed, across every section of the task chain | [What an arm sees](14-fanout.md#what-an-arm-sees) |
-| `sys.model` | field | Current model's name after the entry's first tool call, updated by `models.use` | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
+| `sys.model` | field | Name part of the current model's id after the entry's first tool call, updated by `models.use` | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.section_count` | field | Number of top-level sections in the prompt the section belongs to, counting a preamble that holds a `lua` fence | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.section_name` | field | Running section's name; the empty string in the preamble | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
 | `sys.taskid` | field | Nearest enclosing task's id, `'0'` on the main walk | [Run facts in `sys`](05-lua-environment.md#run-facts-in-sys) |
@@ -311,7 +311,7 @@ Each Pack tool comes from a Pack that you can declare under `uses:` by its Pack 
 | `std/rm` | `runvil/std` | `path` (required) | Trusted confirmation after deleting a file or link (refuses directories) | [File tools in the `std` Pack](12-tools.md#file-tools-in-the-std-pack) |
 | `std/write` | `runvil/std` | `path` (required); `contents` (required, up to 16 MiB) | Trusted byte count (`Wrote N byte(s).`), creating parent directories | [File tools in the `std` Pack](12-tools.md#file-tools-in-the-std-pack) |
 | `web/fetch` | `runvil/web` | `url` (required); `max_chars` (default 40,000; 1 to 40,000); `raw` (default `false`) | Untrusted text: a `url:`, `truncated:`, and `extraction:` header, a blank line, then the page | [Fetching a page](13-web-fetch-and-search.md#fetching-a-page) |
-| `web/search` | `runvil/web` | `query` (required; 1 to 400 characters, not only whitespace); `count` (the Gateway's default, or 10 on direct Brave; 1 to 20); `freshness` (`pd`, `pw`, `pm`, or `py`); `country` (not blank, at most 128 characters; 2 ASCII letters on direct Brave); `search_lang` (not blank, at most 128 characters; 2 or 3 ASCII letters on direct Brave); `safesearch` (`off`, `moderate`, or `strict`); `include_domains` (default empty; at most 20 bare hostnames, multi-label ASCII domains on direct Brave); `exclude_domains` (default empty; at most 20 bare hostnames, multi-label ASCII domains on direct Brave) | Untrusted compact JSON of `query` and `results`, each with `title`, `url`, and `description` | [Searching the web](13-web-fetch-and-search.md#searching-the-web) |
+| `web/search` | `runvil/web` | `query` (required; 1 to 400 characters, not only whitespace); `count` (1 to 20, default 10); `freshness` (`pd`, `pw`, `pm`, or `py`); `country` (2 ASCII letters); `search_lang` (2 or 3 ASCII letters); `safesearch` (`off`, `moderate`, or `strict`); `include_domains` and `exclude_domains` (each defaults to empty, at most 20 multi-label ASCII hostnames) | Direct Brave Search returns untrusted compact JSON with `query` and `results`. Each hit includes `title`, `url`, `description` and `site_name`, with optional `age` and `extra_snippets` | [Searching the web](13-web-fetch-and-search.md#searching-the-web) |
 
 ## Limits and defaults
 
@@ -334,7 +334,7 @@ Each row gives a limit, its default, and who can change it, and the Pack tools t
 | `max_response_bytes` | 16 MiB per model reply | inference client | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
 | `max_tool_iterations` | 24 model rounds per loop call unless the Harness sets another | frontmatter | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
 | output reserve | Shared window: full explicit or required cap, otherwise an estimate. Independent window: zero. Apply any input cap afterward | deployment and handle | [The output reserve](11-conversations.md#the-output-reserve) |
-| `receive_timeout` | 120 seconds per wait for the next part of a model reply | inference client | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
+| `receive_timeout` | 120 seconds per wait for the next part of a model reply; 300 seconds in Runvil Agent | inference client | [Run limits and their defaults](16-limits-and-errors.md#run-limits-and-their-defaults) |
 | recursion depth cap | 8 nested levels, counting each `call`, `execute`, task, and fanout arm | fixed | [The recursion depth cap](08-jump-and-call.md#the-recursion-depth-cap) |
 | `tools.offer` array length | 100,000 entries per `tools.offer` or `tools.offer_dynamic` call | fixed | [Errors from `tools.offer`](12-tools.md#errors-from-toolsoffer) |
 

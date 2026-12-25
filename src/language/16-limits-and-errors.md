@@ -38,7 +38,7 @@ Each run limit has its own default and its own owner, and [Run limits and their 
 - The memory ceiling, the most Lua heap each [section VM](05-lua-environment.md#lua-blocks-section-vms-and-engine-globals) may use.
 - The log event quota, the most `log` calls each section VM records, together with the log byte quota that follows from it.
 
-The same section gives the defaults of the two request limits the direct and Gateway clients apply to each request:
+The same section gives the defaults of the two limits the direct inference client applies to each request:
 
 - The response cap, the largest model reply the client accepts.
 - The receive timeout, the longest wait for the next part of a model reply.
@@ -50,7 +50,7 @@ A failure belongs to one of four failure families, and each family has its own v
 - A parse failure is found before anything runs, and it has a parse error kind: `Frontmatter`, `Structure`, `Fence`, or `Lua`, plus `Internal` for a fault in the parser itself. See [Parse errors and their kinds](#parse-errors-and-their-kinds).
 - A failure inside Lua is an [error value](05-lua-environment.md#error-values), the table an Engine failure raises in Lua, whose `kind` is one of sixteen lowercase error kinds, such as `lua`, `tool_loop_exhausted`, or `model_failure`, and whose `code` names the exact failure. See [Error kinds in Lua and the run error they become](#error-kinds-in-lua-and-the-run-error-they-become).
 - A failed run ends with an error whose [error code](04-how-a-prompt-runs.md#the-run-result) is the stable name of what failed, such as `lua_runtime` or `not_found`. See [Run error codes](#run-error-codes).
-- A Host cancel ends the run with the canceled error, whose code is `canceled`, and Workshop's run log records it as `canceled`, not `failed`. See [Cancellation and stops](#cancellation-and-stops).
+- When the Host cancels the run, the Harness returns the error code `canceled`. See [Cancellation and stops](#cancellation-and-stops).
 
 A run ends with its result: the final text when it completes, as `steady` does, or the error that ended it. A cancel is the error whose code is `canceled`, and a run that ends with any other error has failed.
 
@@ -66,7 +66,7 @@ A failed run's message is its error's located message, so where a failure points
 
 Each part of a run error has its own job. Use the code to branch on what failed, and the message to show a reader what happened and where. A block that catches the failure sees the same code as `err.code`.
 
-The [Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host) decides how it shows the code and the message to the person running the prompt, and how it shows a parse error's location fields. Workshop's own prompt check, which parses a prompt outside any run, reports a parse failure under a code named by its parse error kind, one of `parse_frontmatter`, `parse_structure`, `parse_fence`, `parse_lua`, or `parse_internal`, and it prefixes `line {line}: ` to the message of every located parse failure except an `Internal` one. The Harness hands the Host each run's result, and Workshop's run log stores each run's status, `completed`, `failed`, or `canceled`, with the code tag and the located message of the error that ended it.
+The [Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host) decides how to display the result. When checking a prompt outside a run, it can read the parse error's kind and location fields directly. When running a prompt, it receives the run result from the Harness and can use the error code to distinguish a cancellation from a failure.
 
 ## Run limits and their defaults
 
@@ -117,20 +117,20 @@ A run observes five limits, each with a default:
 | Memory ceiling | 64 MiB | the Lua heap of each section VM | the Harness |
 | Log event quota | 1024 `log` events | each section VM | the Harness |
 
-These built-in values are the default limits, the set every run starts from. The Engine accepts other limits from the code that starts a run, and the Harness passes it the limits set for the run, which are these defaults unless the Host sets others. Workshop keeps the defaults, so every Workshop run observes them. One set of limits applies to the whole run, every section included. The Harness also runs at most 10 tool calls at once across a run unless the Host sets another number, which Workshop leaves as it is, and the calls past that wait and start oldest first.
+The Harness passes these defaults to the Engine unless the Host sets other limits. One set applies to the whole run, every section included. The Harness also runs at most 10 tool calls at once across a run unless the Host sets another number. Additional calls wait and start oldest first.
 
 One prompt can run another with [`execute`](08-jump-and-call.md#executing-another-prompt), and the executed prompt is part of the same run, so this one set of limits covers its sections too (see [One run, shared limits](08-jump-and-call.md#one-run-shared-limits)). A task that an executed prompt spawns counts toward the same concurrency limit and the same idle cap as every other task of the run, and a tool call made in an executed prompt counts toward the same number of tool calls at once. The round cap is the one limit that can differ between the prompts of a run, because each prompt's `max_tool_iterations` applies to its own sections (see [The one limit a prompt sets](#the-one-limit-a-prompt-sets)).
 
 Every count and size limit of a run is at least 1, so the round cap, the concurrency limit, the idle cap, the memory ceiling, and the log event quota can never be zero.
 
-The direct and Gateway clients also apply two request limits to each model request:
+The direct inference client also applies two limits to each model request:
 
 | Limit | Default | Applies to | Who changes it |
 |---|---|---|---|
-| Response cap | 16 MiB | each model reply | the Harness |
-| Receive timeout | 120 seconds | each wait for the next part of a model reply | the Harness |
+| Response cap | 16 MiB | each model reply | the Host configuring the client |
+| Receive timeout | 120 seconds | each wait for the next part of a model reply | the Host configuring the client |
 
-The response cap is at least 1 byte, so it can never be zero.
+The response cap is at least 1 byte. Runvil Agent keeps the 16 MiB cap and sets the receive timeout to 300 seconds.
 
 ### The one limit a prompt sets
 
@@ -649,7 +649,7 @@ The parse error has these location fields:
 | End line | 12 |
 | End column | 1 |
 
-The run fails with code `structure_invalid` before it starts, because the Harness parses the prompt first, and its message is the parse error's own text followed by its location form, ` (prompt dup, line 11, column 1)`. The location fields belong to the parse error itself, which a Host that parses the prompt, as Workshop does, can read beside the message. Workshop's own prompt check reports this failure as `line 11: duplicate sibling section name ...` under the code `parse_structure`.
+The run fails with code `structure_invalid` before it starts, because the Harness parses the prompt first. Its message is the parse error's own text followed by ` (prompt dup, line 11, column 1)`. A Host checking the prompt directly can read the location fields alongside the message.
 
 A parse error's location fields are the prompt's name, the file, the line and column where the offending region starts, and the line and column just past where it ends, each when known. A failure that covers a whole line, such as the second `## S` heading, ends at column 1 of the next line, and a failure that the YAML decoder places at one spot starts and ends at that spot.
 
@@ -681,7 +681,7 @@ A run error has an optional location of its own, and a failed run's message is t
 
 A failure with no location ends with its own text. A Lua runtime failure's text already names its place: it starts with a `{block}:{line}:` tag, where `{block}` is the block's location label, such as ``section `S` prologue`` (see [How errors name each block](03-blocks-and-prose.md#how-errors-name-each-block)), and a stack traceback follows it. The ` (at {file}:{line})` suffix comes after the traceback.
 
-These forms hold for every failed run, a parse failure that the Harness finds before the run starts included, so that failure ends with its location form just like a parse failure that the run's first step finds. A Lua compile failure, code `lua_compile`, ends with ` (at {file}:{line})` on the line its diagnostic names, and the `dup` prompt's repeated heading ends with ` (prompt dup, line 11, column 1)`. The parse error's own location fields stay beside the message as well, for a Host such as Workshop to read (see [Location fields](#location-fields)). A model lookup failure, an `args_invalid` failure of the run's own arguments, or a `stalled` run lacks a location, so its message is its own text.
+These forms hold for every failed run, including a parse failure that the Harness finds before the run starts. A Lua compile failure, code `lua_compile`, ends with ` (at {file}:{line})` on the line its diagnostic names, and the `dup` prompt's repeated heading ends with ` (prompt dup, line 11, column 1)`. The Host can also read the parse error's [location fields](#location-fields). A model lookup failure, an `args_invalid` failure of the run's own arguments, or a `stalled` run lacks a location, so its message is its own text.
 
 The run's own first step finds a few failures of its own. A missing `runvil:` key fails with `structure_invalid`, with the prompt's name but no line, so the `version-zero` prompt without its `runvil:` line fails with `not a runvil prompt: no runvil version (prompt version-zero)` (see [A missing version](02-file-structure.md#a-missing-version)). An unsupported `runvil:` version fails with `unsupported_version` and ends with ` (at {file}:{line})` on the `runvil:` line, as `future` shows in [Run error codes](#run-error-codes), and a requirements refusal ends the same way when it is located (see [The requirements notice](04-how-a-prompt-runs.md#the-requirements-notice)). A run whose arguments are not a JSON object, or do not match the prompt's `args:` declaration, fails with `args_invalid` and lacks a location, because the arguments come from the caller, whoever starts the run, so the fault lies outside the prompt's lines (see [Run codes](#run-codes)).
 
@@ -738,7 +738,7 @@ runvil: 0
 
 The `uses:` entry fails on its own value, so the parse error's line points at that entry's own line in the prompt file, line 5, and its column is 5, where the value starts after the list marker. A rejected frontmatter value's column is 1-based and points at the value's first character, the `n` of `not`, not at the `-` marker and the spaces before it.
 
-A Pack id declared twice under `uses:`, as in `twice`, or a Pack id the Engine reserves, points at the `uses:` line itself, at column 1, because that check compares the entries after the YAML decodes, when the only position left is the line that declares `uses:`. So `twice` reports line 5, and Workshop shows it as `line 5: invalid frontmatter: Pack id web is declared more than once under uses`. A name listed twice under `prompts:`, or an empty entry there, points at the `prompts:` line in the same way, at column 1, and the Host's not-found failure for a listed prompt points at that line too, as ` (at {file}:{line})`. A missing opening `---` or an unclosed frontmatter block points at line 1, where the frontmatter opens or should open, at column 1, and it leaves the prompt's name out; the messages read `file must begin with a --- frontmatter delimiter` and `frontmatter was not closed with ---`.
+A Pack id declared twice under `uses:`, as in `twice`, or a Pack id the Engine reserves, points at the `uses:` line itself, at column 1, because that check compares the entries after the YAML decodes, when the only position left is the line that declares `uses:`. So `twice` reports line 5 with the message `invalid frontmatter: Pack id web is declared more than once under uses`. A name listed twice under `prompts:`, or an empty entry there, points at the `prompts:` line in the same way, at column 1, and the Host's not-found failure for a listed prompt points at that line too, as ` (at {file}:{line})`. A missing opening `---` or an unclosed frontmatter block points at line 1, where the frontmatter opens or should open, at column 1, and it leaves the prompt's name out; the messages read `file must begin with a --- frontmatter delimiter` and `frontmatter was not closed with ---`.
 
 ### Body failure locations
 
@@ -808,7 +808,7 @@ A structural failure's column is a 1-based byte column, so each multibyte UTF-8 
 
 Nearly every parse failure has a line and a column. A YAML error that the decoder gives no position for is an exception, and so is a `uses:` refusal in frontmatter that declares `uses:` away from the start of a line, such as one flow mapping that holds the whole frontmatter. A `prompts:` refusal is one too in such frontmatter, and so is the Host's not-found failure for a prompt listed there. A missing `runvil:` key, which the run's first step finds rather than the parser, is another, because the key is not in the file. A Host therefore shows the line and column when present, and otherwise the message.
 
-An `Internal` parse failure, a fault in the parser itself, leaves the prompt's name out, and its location, when it has one, is the Engine source file and line of the fault, never a prompt line or column. Workshop shows its message without a `line {line}: ` prefix.
+An `Internal` parse failure points to a fault in the parser itself. Its location, when available, names the Engine source file and line of the fault rather than a position in the prompt.
 
 ### Lua compile failure positions
 
@@ -867,7 +867,7 @@ Every code also has a number, and the number's hundreds place the code in one of
 | Run codes (7xx) | `requirements_unmet`, `canceled`, `internal`, `stalled`, `args_invalid` | the environment falls short of what the prompt needs, the run is canceled, an Engine invariant breaks, no chain can move, the run's arguments are not a JSON object or do not match the prompt's `args:` declaration, or an `execute` passes arguments that the executed prompt's declaration refuses |
 | Caller codes (8xx) | `recorder_failed`, `plugin_load_failed` | the code around a run fails, such as a recorder that refuses a write; a caller code never ends a run |
 
-A failed `{{ }}` substitution is an ordinary Lua error that `pcall` can catch, and it ends the run with `substitution` when uncaught. A cancel ends the run with `canceled`, a run code, yet a canceled run is not a failed run, and Workshop's run log records it as `canceled`, not `failed`.
+A failed `{{ }}` substitution is an ordinary Lua error that `pcall` can catch, and it ends the run with `substitution` when uncaught. The run code `canceled` distinguishes a cancellation from a failure.
 
 ### The failed run's message
 
@@ -1037,7 +1037,7 @@ An [`execute`](08-jump-and-call.md#arguments-for-an-executed-prompt) checks the 
 
 [Argument errors](06-arguments.md#argument-errors) lists every message an argument failure gives.
 
-A run ends with `canceled` when the Host cancels it, or when the canceled error from a stop goes uncaught. A canceled run is not a failed run, and Workshop reports it as `the agent run was canceled` (see [Canceled runs and runs that end before they start](#canceled-runs-and-runs-that-end-before-they-start) and [Cancellation and stops](#cancellation-and-stops)).
+A run ends with `canceled` when the Host cancels it or when the canceled error from a stop goes uncaught (see [Canceled runs and runs that end before they start](#canceled-runs-and-runs-that-end-before-they-start) and [Cancellation and stops](#cancellation-and-stops)).
 
 A run fails with `internal` when an Engine invariant breaks, a fault in the Engine rather than in the prompt. That includes Harness mistakes such as an answer of the wrong kind, an answer for an id never issued, or a second answer to one effect. The message starts with `internal invariant violated: {message}` and ends with ` (at {file}:{line})`, which names an Engine source file and line rather than a place in the prompt. The Harness also ends a run with `internal` when the run is still pending, its main chain does not wait for input, and the Harness has nothing to wait for, which means it lost track of an effect, and the message is then `the effect loop has nothing to await for a pending run`.
 
@@ -1057,7 +1057,7 @@ A caller code never ends a run. `Harness::run` hands the Host the run's result, 
 
 ### Canceled runs and runs that end before they start
 
-A run the Host cancels ends with the canceled error, whose code is `canceled`, rather than as a failed run, and Workshop's run log records its status as `canceled`, not `failed`. That holds even for a cancel that comes before the run starts or while the Harness looks up the model.
+A run the Host cancels ends with the code `canceled`, even when the cancellation comes before the run starts or while the Harness looks up the model.
 
 A frontmatter parse failure ends the run with `frontmatter_invalid`, and a parse failure in the prompt body ends it with its own code, such as `structure_invalid` or `fence_invalid`. A run that ends before it starts (see [Preparing the run](04-how-a-prompt-runs.md#preparing-the-run)) ends with a model code when the Harness cannot fetch the Host's list of models, `requirements_unmet` when that list does not hold the selected model, or the code of its parse failure, such as `structure_invalid` or `lua_compile`, when the prompt does not parse. Its message is the full chain of causes, followed by its location form when it has one: a parse failure ends with its location form, while a model lookup failure ends with its own text.
 
@@ -1245,7 +1245,7 @@ The block catches the model call failure, checks for kind `model_failure`, logs 
 
 A model call that fails surfaces as a completion error, and every completion error has a completion error kind that names what went wrong, such as `Overloaded` or `Timeout`. When the model request for a `models.infer` round fails, the `models.infer` call raises that failure as its error.
 
-When the prompt catches a model call failure, the error value has kind `model_failure`, whether the cause is a connection failure, a receive timeout, a backend error status, a malformed or oversized reply, or a disabled gateway. An empty reply is the one case that differs, with kind `empty_model_reply` instead. A model call failure that the prompt does not catch ends the run with its model code, such as `overloaded`, and the run's message starts with the failure's own text, such as `the model backend is overloaded (status 503)`, and ends with ` (at {file}:{line})`, the line of the call.
+When the prompt catches a connection failure, a receive timeout, a backend error status or a malformed or oversized reply, the error value has kind `model_failure`. An empty reply has kind `empty_model_reply` instead. A model call failure that the prompt does not catch ends the run with its model code, such as `overloaded`, and the run's message starts with the failure's own text, such as `the model backend is overloaded (status 503)`, and ends with ` (at {file}:{line})`, the line of the call.
 
 A model failure caused by a backend HTTP status puts ` (status {status})` after the kind's fixed phrase, where `{status}` is the status code. That is how `summary` returns `skipped: summary.md:12: the model backend is overloaded (status 503)` when the backend answers with status 503.
 
@@ -1332,7 +1332,7 @@ the request is larger than the model's context window (status {status})
 
 A provider overflow in `models.infer` gives `kind = "model_failure"` and `code = "context_overflow"`. A `models.loop` round tries [compaction](11-conversations.md#compaction-and-context-exhaustion) and raises `context_exhausted` when the conversation still cannot fit. Its `reason` is `precheck` or `provider`, depending on where the overflow was detected.
 
-When model access is turned off or not configured, every model round fails as `Unavailable` before any request goes to the network, and the failure is not retryable. A backend status 401 or 403 also fails the round as `Unavailable`, and it is not retryable. Their messages are:
+When a round has a model but the broker cannot provide access, it can fail locally as `Unavailable`. A provider rejecting the credentials with status 401 or 403 also gives `Unavailable`. Both failures are non-retryable. A round that starts without a bound model instead raises [`model_required`](10-models.md#infer-errors-and-the-missing-model-error). The two `Unavailable` messages are:
 
 ````text
 model access is turned off or not configured
@@ -1450,7 +1450,7 @@ A rate limit, meaning a backend status 429 that classifies as `RateLimited` rath
 
 Model backend statuses from 500 through 599 count as transient: 503, 529, and any 5xx whose body contains `overloaded` fail as `Overloaded`, and every other 5xx fails as `ServerError`.
 
-A context overflow, a spent quota (`QuotaExhausted`), a request refused on content policy grounds (`Refused`) or otherwise rejected (`Rejected`), bad credentials (status 401 or 403, kind `Unavailable`), an empty reply, or a disabled model gateway (kind `Unavailable`) is not transient, so none of them is retryable.
+A context overflow, a spent quota (`QuotaExhausted`), a request refused on content policy grounds (`Refused`) or otherwise rejected (`Rejected`), unavailable model access or bad credentials (`Unavailable`), and an empty reply are all non-retryable.
 
 When the backend reports an error partway through a streamed reply, the Harness bounds the error text, with a bound of 2000, and escapes its control characters, then classifies the failure by that text alone. Text naming an overload, such as `overloaded_error: try again`, fails as `Overloaded`, and text naming no known cause fails as `Transport`, both retryable. Text naming a context limit, a spent quota, or a content policy fails as a context overflow, `QuotaExhausted`, or `Refused`, and is not transient.
 
@@ -1481,7 +1481,7 @@ The loop in `spinner` is endless: the prompt lets it run on, and so does every l
 
 The Host can cancel a run from any thread by setting the cancel flag it gave the run when it built the run. It can cancel at any time, even while Lua is busy in a loop or waiting on a model reply, and the run's next step tears it down wherever it is.
 
-A run the Host cancels, before it starts or while it runs, ends with the canceled error, the error whose code is `canceled`, and its message is `canceled: the run was canceled or this call was stopped`. A canceled run is not a failed run: Workshop records its status as `canceled` and reports it as `the agent run was canceled` rather than with a failure message. Inside the run, a cancel surfaces as the canceled error, whose kind and code in Lua are both `canceled`, and that error ends the run.
+When the Host cancels a run before it starts or while it runs, the Harness returns code `canceled` and the message `canceled: the run was canceled or this call was stopped`. Inside the run, a cancel surfaces as an error whose kind and code in Lua are both `canceled`, and that error ends the run.
 
 Once a run is canceled, it stops issuing model rounds and tool calls. Its result is decided at the next step and reported once the Host answers every request still out, whether a model reply, a [render](01-what-a-prompt-is.md#the-five-kinds-of-harness-work), a tool call, a file operation that a tool asked for, or a timer, as dropped.
 
@@ -1585,28 +1585,29 @@ A stop drops a tool's calls unless the tool's Pack marks it as surviving a stop;
 
 A stop leaves every inbox alone, the main chain's and each task's. A [`tasks.receive()`](05-lua-environment.md#asking-the-operator) keeps waiting through the stop, and so does a task idle after [`tasks.reply`](15-tasks.md#answering-with-tasksreply), so the operator's next message, or the owner's, still reaches the prompt, and a message queued in any inbox stays queued through a stop. A message is not a stop either: it never raises `canceled`, and a message that arrives while a `models.loop` round waits steers the loop instead (see [Messages that arrive while the loop runs](11-conversations.md#messages-that-arrive-while-the-loop-runs)). When the Host stops the round and then sends a message, the stop comes first: the stopped round raises `canceled`, and the message stays queued for the chain's next read. A stop that cuts short a timed `tasks.join` or `tasks.join_any` does not cancel the tasks it waits on, so a later wait still joins them (see [Time limits on waits](15-tasks.md#time-limits-on-waits)).
 
-## Gateway environment variables
+## Direct endpoint configuration
 
-These variables apply when the Host chooses the Gateway environment lookup. For a direct provider or a local server the Host can configure its own endpoint and model instead. See [Rust Inference](../reference/inference.md).
+The Host configures each endpoint with an id, an API root, the provider protocol and any required credentials. It selects a model by [server/name](10-models.md#model-ids) or binds a model to a role. The prompt asks for roles and capabilities. The Host keeps credentials out of the prompt.
+
+### Selecting a provider
+
+Runvil Agent accepts a live model selection through `RUNVIL_MODEL` or a role binding. For example, if the local OpenAI-compatible server at port 9999 serves `qwen/qwen3-8b`, these settings use the built-in `unsloth` endpoint:
 
 ````text
-RUNVIL_GATEWAY_URL=http://127.0.0.1:8081/v1
+UNSLOTH_BASE_URL=http://127.0.0.1:9999/v1
+RUNVIL_MODEL=unsloth/qwen/qwen3-8b
 ````
 
-With only this variable set, the Host can connect to a keyless Gateway because `127.0.0.1` is a loopback host.
+The first slash separates the endpoint id from `qwen/qwen3-8b`. The URL is the API root, so the client adds the route for the operation. A local loopback server can accept requests without a key.
 
-The gateway environment variables are the two settings the Host can build the Harness's model connection from. A prompt never reads them, and a missing or invalid value is a setup error the Host sees before any run starts, out of reach of every prompt.
-
-### The gateway URL
-
-The Gateway environment lookup requires `RUNVIL_GATEWAY_URL`. It holds the Gateway API root, such as `http://127.0.0.1:8081/v1`. The value must be an absolute `http` or `https` URL with a host and no embedded credentials, query, or fragment. A trailing slash is dropped, so `http://host:8080/v1/` becomes `http://host:8080/v1`.
-
-### The gateway API key
-
-`RUNVIL_GATEWAY_API_KEY` is required unless the host in `RUNVIL_GATEWAY_URL` is a loopback host. A loopback host is exactly `localhost` in any letter case, any address in `127.0.0.0/8` such as `127.0.0.1`, or `::1`. So the key is optional for `http://127.0.0.2:8081/v1`, `http://[::1]:8081/v1`, and `http://LOCALHOST:8081/v1`, while `http://localhost.evil.com:8081/v1` requires one. An empty key counts as unset, and a key that is set is still sent to a loopback URL.
+For a hosted model such as `anthropic/claude-sonnet-4-6`, Agent can use saved credentials or the provider's key variable. Anthropic uses `ANTHROPIC_API_KEY`, Gemini uses `GEMINI_API_KEY` and OpenAI uses `OPENAI_API_KEY`. Their API root overrides are `ANTHROPIC_BASE_URL`, `GEMINI_BASE_URL` and `OPENAI_BASE_URL`. A Host can also register a custom OpenAI-compatible endpoint under its own id. See [Rust Inference](../reference/inference.md) for setup from Rust.
 
 ### Setup errors
 
-When a required gateway environment variable is unset, or a required key is empty, the setup fails with `missing environment variable: {name}`, such as `missing environment variable: RUNVIL_GATEWAY_URL`. When a gateway environment variable is set to a value that is not valid Unicode, the setup fails with `environment variable is set but not valid Unicode: {name}`.
+Agent needs a model or role selection for a fresh live run. A missing selection, an unknown endpoint or invalid provider configuration is a Host setup error, before Lua can catch it. Check the endpoint id, the model name and the credentials for that endpoint. The API root must be an absolute `http` or `https` URL with a host. Put credentials in the credential store or the provider's key variable and leave user information, query strings and fragments out of the URL.
 
-When the `RUNVIL_GATEWAY_URL` value breaks the URL rule, the setup fails with a message that starts `gateway URL` and names the broken rule, such as `gateway URL must use the http or https scheme`. The message never repeats the URL.
+For a model-free run, Agent's offline mode supplies an empty catalog. The prompt can still run code that does not need a model. A model round raises `model_required`. Replay of a recorded prefix can use the saved catalog and replies offline. A live continuation must match the recorded route.
+
+### Search credentials
+
+Search uses its own [Brave resource](13-web-fetch-and-search.md#where-a-search-goes). Agent can use `BRAVE_API_KEY` or a saved Brave key. `BRAVE_SEARCH_BASE_URL` overrides the API root and `RUNVIL_SEARCH_RPS` sets the request rate per key. A Host can run prompts and fetch pages without enabling search. If a prompt calls `web/search` without that resource, the [tool call fails](13-web-fetch-and-search.md#when-the-host-offers-no-web-search).
