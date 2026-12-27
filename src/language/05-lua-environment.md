@@ -3252,7 +3252,7 @@ Every field is a string, except one `store` field that is an integer: `count`, o
 
 Each kind comes from the feature that raises it:
 
-- `context_exhausted` comes from a model round that runs out of context, through `models.infer` or `models.loop`.
+- `context_exhausted` comes from a `models.loop` round that runs out of context (a single `models.infer` call reports provider overflow as `model_failure` with `code = "context_overflow"`).
 - `empty_model_reply`, `tool_loop_exhausted`, `out_of_scope_tool`, `unbound_tool`, and `canceled` can each come from `models.loop`. `out_of_scope_tool` names a tool that is not offered in the section entry (see [Offering tools and Packs with `tools.offer`](12-tools.md#offering-tools-and-packs-with-toolsoffer)).
 - `tool` reports a tool failure from [`tools.call`](12-tools.md#calling-tools-from-lua-and-counting-calls) (including an adhoc tool whose arguments fail pre-call schema validation) or a [`models.loop`](11-conversations.md#invalid-argument-retries-and-the-retry-cap) aborted after consecutive invalid-argument rounds (`tool_invalid_arguments`).
 - `model_only_tool` comes from a script's `tools.call` of a tool that only a model may call, and its `name` field holds the name the script passed (see [Model-only tools](12-tools.md#model-only-tools)).
@@ -3329,7 +3329,7 @@ A model round fails the same way. If `models.loop` cannot shorten a conversation
 The usual way to handle a failure from Harness work, such as a model round, is to branch on `kind`, read the kind's own fields, and pass on anything you do not handle:
 
 ````lua
-local ok, result = pcall(models.infer, prose)
+local ok, result = pcall(models.loop)
 if not ok then
   if result.kind == 'context_exhausted' then
     log('context ran out: ' .. result.reason)
@@ -3339,7 +3339,7 @@ end
 return result
 ````
 
-`tostring(result)` gives the failure's own prose after the line of the `models.infer` call, and `error(result, 0)` raises the same error value again, as [Raising and catching errors](#raising-and-catching-errors) explains.
+`tostring(result)` gives the failure's own prose after the line of the `models.loop` call, and `error(result, 0)` raises the same error value again, as [Raising and catching errors](#raising-and-catching-errors) explains.
 
 The Engine recognizes its own error values by a metatable they share, not by their fields. All error values in one section VM share a single metatable, so `getmetatable` returns the same table for any two caught errors. A table you build yourself therefore stays an ordinary Lua value, whatever kind it names: `error({ kind = 'tool_loop_exhausted', message = 'x' }, 0)`, left uncaught, ends the block as an ordinary Lua runtime error, because only a table with the shared metatable is an error value.
 
