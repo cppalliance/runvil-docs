@@ -95,12 +95,14 @@ A tool call reaches the web tool that its tool name names, the last segment of t
 
 ### When the Host has no web Pack
 
-When a prompt declares `web` and the Host has no Pack with the Pack id `web`, the run is refused before any section runs. The run fails with code `requirements_unmet` (see [Preparing the run](04-how-a-prompt-runs.md#preparing-the-run)), and its requirements notice reads as follows, ending with the prompt file and its `uses:` line (see [Where an error points](16-limits-and-errors.md#where-an-error-points)):
+When a prompt declares `web` and the Host has no Pack with the Pack id `web`, `Host::parse` refuses the prompt before any run exists. It fails with code `requirements_unmet` (see [Preparing the run](04-how-a-prompt-runs.md#preparing-the-run)), no location, and this notice:
 
 ````text
 the environment cannot satisfy this prompt:
-- missing required Pack: web (at {file}:{line})
+- web is unavailable: runvil/web is not installed
 ````
+
+A caller that invokes `Prompt::parse` and drives the Engine directly with a roster that omits `web` instead gets `- missing required Pack: web (at {file}:{line})` on the run's first step, ending with the prompt file and its `uses:` line (see [Where an error points](16-limits-and-errors.md#where-an-error-points)).
 
 A Host has no web Pack when it does not load the web Plugin, or when the Plugin fails to load. A Host that loads the Plugin has the Pack, with both of its tools, whether or not it offers web search. So a prompt that declares `web` starts on a Host that offers no web search, and only a `web/search` call fails there (see [When the Host offers no web search](#when-the-host-offers-no-web-search)).
 

@@ -144,12 +144,14 @@ The whole prompt file is parsed, and every Lua block in it compiled, before any 
 
 Parsing a prompt also finds and parses every prompt it lists under the `prompts:` key of its frontmatter, which are the prompts its Lua may run with [`execute`](08-jump-and-call.md#executing-another-prompt), then every prompt those list, each prompt once. This chapter calls them the listed prompts. They are all parsed before any run starts. A listed prompt that the Host lacks fails the parse with the Host's not-found failure, and one that does not parse fails it with its own parse error, so either one stops the prompt that lists it at the parse (see [Listing prompts under `prompts:`](08-jump-and-call.md#listing-prompts-under-prompts)).
 
-In each file, parsing checks only the shape of the frontmatter's contract keys and what the file's text shows: keys, names, duplicates, ranges, and default types. A prompt whose contract has a valid shape parses even when the environment that runs it cannot satisfy it. Matching the Packs under `uses:` and the requirements under `models:` against the environment happens on the run's first step, and the tool catalog and the model reach the prompt only when the Harness prepares the run. The tool catalog holds the tools of the run's Packs that can serve it, and the run's Packs are every Pack the Host has, whether the prompt declares it or not (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)). A prompt that declares Pack `web` in an environment without it parses first, and then the requirements notice reports the gap:
+In each file, `Prompt::parse` checks only the shape of the frontmatter's contract keys and what the file's text shows: keys, names, duplicates, ranges, and default types. `Host::parse` calls `Prompt::parse` first and then checks every `uses:` entry of the prompt and its linked prompts against the Host's Packs and Plugin attachments, without creating any Pack instance. When a declared Pack is not installed, was inserted unavailable when the Host set up, or belongs to a Plugin whose attachment failed on this Host, `Host::parse` refuses the prompt before any run exists with error code `requirements_unmet`, no location, and one `- {id} is unavailable: {reason}` line per gap. For a bare entry whose Pack id no vendor has, the reason defaults to `{vendor}/{id} is not installed`, so declaring `web` on a Host without it gives:
 
 ````text
 the environment cannot satisfy this prompt:
-- missing required Pack: web
+- web is unavailable: runvil/web is not installed
 ````
+
+Runtime Pack checks (running each Pack's factory, waiting for readiness, reading its tool list, and checking whether the run has a user for `user`) and matching `models:` requirements against the run's models still happen when the Harness prepares the run and on the run's first step. The tool catalog holds the tools of the run's Packs that can serve it, and the run's Packs are every Pack the Host has, whether the prompt declares it or not (see [The Engine, the Harness, and the Host](01-what-a-prompt-is.md#the-engine-the-harness-and-the-host)). Only a caller that invokes `Prompt::parse` and drives the Engine directly with a roster that omits a bare declared Pack id sees `- missing required Pack: {id}` on the run's first step.
 
 Each check stops the prompt before the next one starts, so the order of failures is fixed. A parse failure is reported ahead of any failed model lookup, and a failed model lookup ahead of the start checks, which check the version, then the arguments, then the requirements.
 
@@ -213,17 +215,17 @@ The run's first step makes three start checks before any section runs, in this o
 
 The version check and the requirements check cover every prompt the parse read: the one the run starts in and each listed prompt. A listed prompt with an unsupported or missing `runvil` version, a declared Pack that the run cannot give, or a model role that falls short of its `models:` requirements refuses the run on its first step, even when the run would never execute that prompt (see [Listing prompts under `prompts:`](08-jump-and-call.md#listing-prompts-under-prompts)). The argument check covers only the run's own prompt, because a listed prompt gets its arguments from the `execute` that runs it, and they are checked there (see [Arguments for an executed prompt](08-jump-and-call.md#arguments-for-an-executed-prompt)).
 
-A prompt the environment cannot satisfy is refused before any of its blocks run. `requirements_unmet` is the error code of that refusal: the run fails with that error, and its message is the requirements notice, which lists what is missing, one line per gap, and which ends by pointing at a frontmatter line when a gap is one the prompt caused. The requirements check refuses the run with `requirements_unmet` when any of these holds:
+A prompt the environment cannot satisfy is refused before any of its blocks run. `requirements_unmet` is the error code of that refusal. Before any run exists, `Host::parse` checks the `uses:` entries of the prompt and its linked prompts and refuses any declared Pack that is missing, was inserted unavailable when the Host set up, or belongs to a Plugin whose attachment failed on this Host, with `- {id} is unavailable: {reason}` and no location (for a bare entry whose Pack id no vendor has, the reason defaults to `{vendor}/{id} is not installed`). On the run's first step, after the version and argument checks pass, the Engine refuses the run with `requirements_unmet` (ending with ` (at {file}:{line})` when a gap is one the prompt caused) when any of these holds:
 
-- the Host has no Pack, from any vendor, for a bare entry the prompt declares
-- a declared Pack is unavailable, because the Host has it but it cannot serve, for example because it failed to build or because it is the `user` Pack in a run with no user, or because the Host lacks a declared `vendor/name` entry, or has a bare entry's Pack id from another vendor
+- a declared Pack is unavailable to the run, because its factory refused or panicked, its readiness check failed or panicked, its `tools` method panicked, or it is the `user` Pack in a run with no user
+- a caller invoked `Prompt::parse` and passed the Engine a roster that omits a bare declared Pack id (giving `- missing required Pack: {id}`) or marks a declared Pack unavailable
 - a tool in the run's catalog or a Pack in its roster has a Pack id the Engine reserves, `adhoc` or `dynamic`
 - the model that fills a role falls short of that role's declared context minimum or `thinking` requirement
 - the run's role map has entries but lacks one for the `default` role
 
-An unavailable Pack is one the Host has that cannot serve the run, a declared `vendor/name` entry the Host lacks, or a bare entry whose reason names the one Pack to write instead. The run proceeds only when every model role requirement is met, the Host has every required Pack, each one can serve, and the run's catalog and roster keep clear of the reserved Pack ids. [Packs at prepare](#packs-at-prepare) shows each Pack case.
+An unavailable Pack is one the Host has that cannot serve the run, a declared `vendor/name` entry the Host lacks, a bare entry whose reason names the one Pack to write instead, or at `Host::parse` a bare entry that no vendor has (defaulting to `{vendor}/{id} is not installed`). The run proceeds only when every model role requirement is met, the Host has every required Pack, each one can serve, and the run's catalog and roster keep clear of the reserved Pack ids. [Packs at prepare](#packs-at-prepare) shows each Pack case.
 
-The refusal comes on the run's first step, after the version and argument checks pass. So when the environment cannot provide what the prompt requires, such as a model with a large enough context window for one of its roles, the run ends before any section or Lua runs, and the prompt cannot catch the refusal. The refusal's message is the notice text, line for line, followed by ` (at {file}:{line})` when a gap is one the prompt caused (see [The requirements notice](#the-requirements-notice)). The notice opens with the line `the environment cannot satisfy this prompt:` and then gives one `- ` line per gap, in this order, with each `{...}` standing for the value the line names:
+The refusal on the run's first step comes after the version and argument checks pass. So when the environment cannot provide what the prompt requires, such as a model with a large enough context window for one of its roles, the run ends before any section or Lua runs, and the prompt cannot catch the refusal. That refusal's message is the notice text, line for line, followed by ` (at {file}:{line})` when a gap is one the prompt caused (see [The requirements notice](#the-requirements-notice)). The notice opens with the line `the environment cannot satisfy this prompt:` and then gives one `- ` line per gap, in this order, with each `{...}` standing for the value the line names:
 
 ````text
 the environment cannot satisfy this prompt:
@@ -235,7 +237,7 @@ the environment cannot satisfy this prompt:
 - role 'default': requires a model; the caller's role map has no 'default' entry
 ````
 
-A real notice holds a line only for each gap the run has. [The requirements notice](#the-requirements-notice) explains every line.
+A real notice holds a line only for each gap the run has, and `- missing required Pack: {id}` appears only when a caller invokes `Prompt::parse` and drives the Engine directly with a roster that omits that Pack id. [The requirements notice](#the-requirements-notice) explains every line.
 
 ### The order before the first section
 
@@ -316,18 +318,18 @@ return 'done'
 ```
 ````
 
-On a Host that has `runvil/web` and where it can serve, the start checks pass and the run returns `done`. On a Host with no Packs, the run is refused on its first step, before any section runs, with error code `requirements_unmet` and this notice, which ends by pointing at the `uses:` line:
+On a Host that has `runvil/web` and where it can serve, the start checks pass and the run returns `done`. On a Host with no Packs besides the built-ins, `Host::parse` refuses `needs-web.md` before any run exists, with error code `requirements_unmet`, no location, and this notice:
 
 ````text
 the environment cannot satisfy this prompt:
-- missing required Pack: web (at needs-web.md:5)
+- web is unavailable: runvil/web is not installed
 ````
 
-The refused run's record holds no events, because the run was refused before it started.
+Because `Host::parse` stops before any run exists, no run record and no run events are created. A caller that invokes `Prompt::parse` and drives the Engine directly with a roster that omits `web` instead sees the run refused on its first step, before any section runs, with `- missing required Pack: web (at needs-web.md:5)`, and that refused run's record holds no events.
 
 ### Declared Packs are required Packs
 
-Every Pack a prompt lists under the `uses:` key (see [Tools, Packs, and the `uses:` key](12-tools.md#tools-packs-and-the-uses-key)) is a required Pack: the run starts only when the Host can provide it. Each one is named by its Pack id and kept in declaration order. Before any Lua runs, the run's first step checks each declared Pack and refuses the run unless the Host has that Pack and it can serve. The step checks the declared Packs of every listed prompt in the same way, so a Pack that only a listed prompt declares is required too, whether or not the run executes that prompt (see [Packs and preludes in an executed prompt](12-tools.md#packs-and-preludes-in-an-executed-prompt)).
+Every Pack a prompt lists under the `uses:` key (see [Tools, Packs, and the `uses:` key](12-tools.md#tools-packs-and-the-uses-key)) is a required Pack: the prompt parses through `Host::parse` only when the Host has that Pack available and attached, and a run starts only when the Pack can serve it. Each one is named by its Pack id and kept in declaration order. `Host::parse` rejects missing, inserted-unavailable, and attachment-refused declared Packs before any run exists; then, before any Lua runs, the run's first step checks the run's roster so runtime refusals (a factory refusal or panic, a readiness failure or panic, a `tools` panic, or `user` in a run with no user) refuse the run before any Lua runs. Both checks cover the declared Packs of every listed prompt in the same way, so a Pack that only a listed prompt declares is required too, whether or not the run executes that prompt (see [Packs and preludes in an executed prompt](12-tools.md#packs-and-preludes-in-an-executed-prompt)).
 
 A declared Pack counts as present when the Host has it and it can serve, even if it offers no tools, so the requirements check accepts a declared Pack whose tool list is empty. A Pack the frontmatter declares, and any Pack listed as able to serve, still has a Pack object in Lua when its tool list is empty. The Harness's part is the run's roster, its list of Packs, which marks each Pack as usable or as unavailable with a reason. The Engine checks each declared Pack against that roster, not against the tool catalog, so it accepts `uses: [web]` even when the catalog holds no `web` tool.
 
@@ -362,26 +364,31 @@ the environment cannot satisfy this prompt:
 - user is unavailable: this run has no user
 ````
 
-That notice leaves out `missing required Pack: user`, because every Host has the Pack. A run refused this way ends before any of the prompt's Lua runs and before its first effect.
+`Host::parse` accepts `uses: [user]` because `runvil/user` is built in, and the notice on the run's first step leaves out `missing required Pack: user` for the same reason. A run refused this way ends before any of the prompt's Lua runs and before its first effect.
 
 Whether a declared `user` is met depends only on the run. The same prompt text runs to completion when the Host launches it with a user and is refused in a run without one. A prompt that leaves `user` undeclared is never refused for it, and it can check `tools.packs.get('user')`, which reads `nil` in a run with no user, before it waits for the operator.
 
 ### Unavailable Packs
 
-A declared Pack that the Host has but that cannot serve refuses the run with error code `requirements_unmet` and the notice line `- {pack} is unavailable: {reason}`. A Pack cannot serve in four cases:
+A declared Pack that the Host has but that cannot serve gives error code `requirements_unmet` and the notice line `- {pack} is unavailable: {reason}`. Two cases are refused by `Host::parse`, before any run exists and with no location:
 
-- Building it failed when the Host set up. That is not a setup error: the Host stores the Pack as unavailable with the failure as its reason, and every run that needs it is refused naming that reason.
+- Building it failed when the Host set up. That is not a setup error: the Host stores the Pack as unavailable with the failure as its reason, and `Host::parse` refuses every prompt that declares it, naming that reason.
+- Attaching its Plugin to this Host failed when the Host was built.
+
+Four cases pass `Host::parse` and are refused on the run's first step, ending with the location of the first gap:
+
 - Its factory refuses or panics when a run makes its own instance of the Pack. Only that run holds the Pack as unavailable, with the factory's refusal as its reason, or `the Pack's factory panicked` after a panic, and the next run calls the factory again.
-- Its readiness check fails before the run.
+- Its readiness check fails or panics before the run (`the Pack panicked in ready` after a panic).
+- Its `tools` method panics when the snapshot reads its tool list (`the Pack panicked in tools`).
 - It is the built-in `user` Pack, and the run has no user (see [The `user` Pack needs a run with a user](#the-user-pack-needs-a-run-with-a-user)).
 
-The `mcp` Pack fails to build on a Host that hands it a list of MCP servers that is neither `null` nor a JSON object, so a prompt that declares `mcp` there is refused with the notice line ``- mcp is unavailable: the MCP configuration must be a JSON object of servers by name, as the `mcpServers` object of an mcp.json file is``. A prompt that declares `user` in a run with no user is refused with this notice line:
+The `mcp` Pack fails to build on a Host that hands it a list of MCP servers that is neither `null` nor a JSON object, so `Host::parse` refuses a prompt that declares `mcp` there with the notice line ``- mcp is unavailable: the MCP configuration must be a JSON object of servers by name, as the `mcpServers` object of an mcp.json file is`` and no location. A prompt that declares `user` in a run with no user passes `Host::parse` and is refused on the run's first step with this notice line:
 
 ````text
 - user is unavailable: this run has no user
 ````
 
-Two declared entries whose Pack the Host lacks are reported as unavailable too, because their reason tells you what to write. A bare Pack id the Host has from another vendor gets a line such as `- poop is unavailable: poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, which names exactly one Pack to write instead, because a Host has at most one Pack per Pack id. A `vendor/name` the Host lacks gets a line such as `- poop is unavailable: acme/poop is not installed`.
+Declared entries whose Pack the Host lacks are reported by `Host::parse` as unavailable too, before any run exists and with no location. A bare Pack id the Host has from another vendor gets a line such as `- poop is unavailable: poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, which names exactly one Pack to write instead, because a Host has at most one Pack per Pack id. A `vendor/name` the Host lacks gets a line such as `- poop is unavailable: acme/poop is not installed`. A bare entry whose Pack id no vendor has gets `{vendor}/{id} is not installed`, such as `- web is unavailable: runvil/web is not installed`.
 
 When one of the Host's Packs cannot serve because building it failed when the Host set up, its factory refused or panicked, or its readiness check failed, the Harness writes a line naming the Pack to the Harness's own log, which is separate from the run's events. A Pack the Host set up as unavailable logs the warning `Pack was inserted unavailable` once, when the Host sets up. A factory that refuses a run logs `Pack factory refused this run; the Pack is unavailable to it` at debug level, a factory that panics logs the error `Pack factory panicked; the Pack is unavailable to this run`, and a readiness failure logs the warning `Pack will not be ready; this run treats it as unavailable`.
 
@@ -526,7 +533,14 @@ return 'done'
 ```
 ````
 
-Run this prompt in a run with no user, on a Host that has no `web` Pack from any vendor and whose model for `strong` has a 32000-token window and never thinks. The run fails with error code `requirements_unmet`, and its message is this requirements notice, which ends by pointing at the `uses:` line:
+On a Host that has no `web` Pack from any vendor, `Host::parse` refuses this prompt before any run exists, with error code `requirements_unmet`, no location, and this notice:
+
+````text
+the environment cannot satisfy this prompt:
+- web is unavailable: runvil/web is not installed
+````
+
+When a caller instead invokes `Prompt::parse` and drives the Engine directly with a roster that omits `web` and marks `user` unavailable, in a run with no user whose model for `strong` has a 32000-token window and never thinks, the run's first step fails with error code `requirements_unmet` and this notice, which ends by pointing at the `uses:` line:
 
 ````text
 the environment cannot satisfy this prompt:
@@ -536,9 +550,9 @@ the environment cannot satisfy this prompt:
 - role 'strong': requires 'thinking: true'; the thinking capability of the model filling it is Never (at deep-analysis.md:5)
 ````
 
-The requirements notice is the text the run's first step reports when the requirements check refuses the run. When a prompt's requirements are unmet, the run is refused before any section or Lua runs, so the prompt cannot catch the refusal. Any unmet requirement, including an unmet model role requirement, makes the refusal a run error with code `requirements_unmet` whose message is the notice, word for word, followed by ` (at {file}:{line})` when a gap is one the prompt caused. When every requirement is met, the run proceeds.
+The requirements notice is the text `Host::parse` reports when a declared Pack is missing, inserted unavailable, or from a Plugin that failed to attach, and the text the run's first step reports when the Engine's requirements check refuses the run. In either case, no section or Lua runs, so the prompt cannot catch the refusal. Any unmet requirement, including an unmet model role requirement, gives error code `requirements_unmet` whose message is the notice, word for word; the Engine appends ` (at {file}:{line})` when a gap is one the prompt caused, while `Host::parse` leaves the location out. When every requirement is met, the run proceeds.
 
-The location names the frontmatter key of the first gap the prompt caused: the `uses:` line when a declared Pack is missing or unavailable, as here, and otherwise the `models:` line when a declared role requirement falls short. A reserved Pack id and a role map with no `default` entry are the caller's gaps, so a refusal made only of those leaves the location out (see [Where a run error's message points](16-limits-and-errors.md#where-a-run-errors-message-points)).
+On the run's first step, the location names the frontmatter key of the first gap the prompt caused: the `uses:` line when a declared Pack is missing or unavailable, as here, and otherwise the `models:` line when a declared role requirement falls short. A reserved Pack id and a role map with no `default` entry are the caller's gaps, so a refusal made only of those leaves the location out (see [Where a run error's message points](16-limits-and-errors.md#where-a-run-errors-message-points)).
 
 ### The notice's fixed layout
 
@@ -548,8 +562,8 @@ The notice is written for a model to read: concise, factual, and self-contained.
 
 | Notice line | What produces it |
 |---|---|
-| `- missing required Pack: {id}` | a bare entry whose Pack id no Pack of the Host has, from any vendor |
-| `- {pack} is unavailable: {reason}` | a declared Pack that the Host has but that cannot serve, a declared `vendor/name` entry the Host lacks, or a bare entry whose Pack id the Host has from another vendor |
+| `- missing required Pack: {id}` | a bare entry whose Pack id is absent from the run's roster (only when a caller invokes `Prompt::parse` and drives the Engine directly) |
+| `- {pack} is unavailable: {reason}` | a declared Pack that cannot serve (inserted unavailable or attachment refused at `Host::parse`; factory refusal or panic, readiness failure or panic, `tools` panic, or `user` in a run with no user on the run's first step), a declared `vendor/name` entry the Host lacks, a bare entry whose Pack id the Host has from another vendor, or at `Host::parse` a bare entry that no vendor has (defaulting to `{vendor}/{id} is not installed`) |
 | `- the run's tool catalog or Pack roster names the Pack id {id}, which the Engine reserves` | a catalog tool or a roster Pack under a reserved Pack id, `adhoc` or `dynamic` |
 | `- role '{role}': requires a context of at least {required} tokens; the model filling it provides {actual}` | the window is too small or unknown |
 | `- role '{role}': requires '{required}'; the thinking capability of the model filling it is {actual}` | the mode is incompatible or unknown |
@@ -558,15 +572,15 @@ The notice is written for a model to read: concise, factual, and self-contained.
 
 ### Pack lines in the notice
 
-A bare entry under `uses:` whose Pack id no Pack of the Host has, from any vendor, refuses the run with the line `- missing required Pack: {id}`, such as `- missing required Pack: web`. A `vendor/name` entry never gives this line.
+At `Host::parse`, a declared Pack that the Host lacks from any vendor refuses the prompt before any run exists, with `- {id} is unavailable: {vendor}/{id} is not installed` (such as `- web is unavailable: runvil/web is not installed`) and no location. Only when a caller invokes `Prompt::parse` and drives the Engine directly with a roster that omits a bare declared Pack id does the run's first step emit `- missing required Pack: {id}`, such as `- missing required Pack: web`. A `vendor/name` entry never gives `- missing required Pack: {id}`.
 
-A declared Pack that the Host has but that cannot serve, for example because it failed to build, appears as `- {pack} is unavailable: {reason}`, with the Pack id and the reason the environment gave, word for word. The reason is written for the model that reads the refusal, as in ``- mcp is unavailable: the MCP configuration must be a JSON object of servers by name, as the `mcpServers` object of an mcp.json file is``, or `- user is unavailable: this run has no user` for the `user` Pack declared in a run with no user.
+A declared Pack that the Host has but that cannot serve appears as `- {pack} is unavailable: {reason}`, with the Pack id and the reason the environment gave, word for word. Failures known before any run (a Pack inserted unavailable, such as `mcp` with a list of servers that is neither `null` nor a JSON object, giving ``- mcp is unavailable: the MCP configuration must be a JSON object of servers by name, as the `mcpServers` object of an mcp.json file is``, or a Plugin whose attachment failed) come from `Host::parse` with no location. Runtime failures (a factory refusal or panic, a readiness failure or panic, a `tools` panic, or `- user is unavailable: this run has no user` for the `user` Pack declared in a run with no user) come from the run's first step with the location of the first gap.
 
-A declared entry the Host has no Pack for appears the same way, unless it is a bare entry that no vendor has. A bare Pack id that the Host has from another vendor gives `- poop is unavailable: poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, and a `vendor/name` the Host lacks gives `- poop is unavailable: acme/poop is not installed`, whether or not any vendor has that Pack id.
+A declared entry the Host has no Pack for appears as `- {pack} is unavailable: {reason}` as well. A bare Pack id that the Host has from another vendor gives `- poop is unavailable: poop means runvil/poop, which is not installed; write acme/poop to use that Pack`, a `vendor/name` the Host lacks gives `- poop is unavailable: acme/poop is not installed` (whether or not any vendor has that Pack id), and at `Host::parse` a bare entry that no vendor has gives `- web is unavailable: runvil/web is not installed`.
 
 The Engine reserves two Pack ids, `adhoc` for a section entry's own tools (see [Adhoc tools with `tools.adhoc`](12-tools.md#adhoc-tools-with-toolsadhoc)) and `dynamic` for its discovery tools (see [Finding and calling dynamic tools](12-tools.md#finding-and-calling-dynamic-tools)), so a run whose tool catalog holds a tool under a reserved Pack id, or whose roster holds a Pack with one, usable or not, is refused with the line `- the run's tool catalog or Pack roster names the Pack id {id}, which the Engine reserves`, such as `- the run's tool catalog or Pack roster names the Pack id adhoc, which the Engine reserves`. Each reserved Pack id the run names gets one line, however many such tools or Packs the run has, and a run that names both gets the `adhoc` line first.
 
-Each Pack appears under its real cause only. A Pack that the Host has but that fails to build or activate, and the `user` Pack in a run with no user, are reported only as unavailable, with their reasons, never as missing required Packs. So when a declared Pack is unavailable, the notice leaves out its `missing required Pack` line and names only the real cause.
+Each Pack appears under its real cause only. A Pack that the Host has but that fails to build or activate, and the `user` Pack in a run with no user, are reported only as unavailable, with their reasons, never as missing required Packs. So when a declared Pack is unavailable, the notice leaves out any `missing required Pack` line and names only the real cause.
 
 ### Role lines in the notice
 
@@ -584,11 +598,11 @@ Notice lines appear in a fixed order: missing Packs first, then unavailable Pack
 
 Each gap appears once. The check looks up each declared Pack once in the run's roster, so each declared Pack gets at most one line, and an unavailable Pack is listed with its own reason.
 
-When the notice holds lines about listed prompts (see [How the gaps are gathered](#how-the-gaps-are-gathered)), each kind of line gives the run's own prompt first and then the listed prompts in the order of their names, whatever order a `prompts:` list gives them. A Pack that two prompts declare has one line, for the first of them in that order.
+When the notice holds lines about listed prompts (see [How the gaps are gathered](#how-the-gaps-are-gathered)), each kind of line gives the run's own prompt first and then the listed prompts in the order of their names, whatever order a `prompts:` list gives them. In the Engine's notice, a Pack that two prompts declare has one line, for the first of them in that order. In the `Host::parse` notice, all lines are unavailable lines in that same prompt visit order (own prompt's `uses:` in declaration order, then linked prompts in name order), deduplicated by vendor and Pack id, with no location.
 
 ### How the gaps are gathered
 
-The requirements are gathered once, when the run is built, and the run's first step reports them after the version and argument checks pass. The check looks at every Pack the prompt declares, every reserved Pack id in the run's catalog and roster, and every requirement a declared model role has, so one refusal names every gap. Prepare builds the run even when requirements are unmet, and the run's first step then fails with the notice. When the list of gaps is empty, the run proceeds.
+`Host::parse` checks declared Packs before any run exists, without creating any Pack instance. Then the run's requirements are gathered once, when the run is built, and the run's first step reports them after the version and argument checks pass. The check looks at every Pack the prompt declares, every reserved Pack id in the run's catalog and roster, and every requirement a declared model role has, so one refusal names every gap. Prepare builds the run even when requirements are unmet, and the run's first step then fails with the notice. When the list of gaps is empty, the run proceeds.
 
 The check gathers the gaps of every prompt the parse read, the run's own prompt and each listed prompt, whether or not the run would execute it. A line about a listed prompt's gap starts with that prompt's name:
 
