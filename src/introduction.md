@@ -26,5 +26,3 @@ If you write prompts, read [the Prompt Language set](language/index.md). It teac
 
 If you call a model from Rust, see [Rust Inference](reference/inference.md) for direct setup, request settings and tool follow-ups.
 
-The standalone products have their own manuals: [Gateway](gateway/index.md) and [Workshop](workshop/index.md).
-
